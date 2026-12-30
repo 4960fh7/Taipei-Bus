@@ -9,12 +9,21 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header><h1>臺北公車地圖</h1></header>
+  <header>
+    <h1>臺北公車地圖</h1>
+    <div id="search">
+      <input type="text" placeholder="搜尋..." aria-label="搜尋路線或站牌" role="combobox" aria-expanded="false" aria-controls="options" aria-autocomplete="list" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+      <ul id="options" role="listbox" aria-label="建議" hidden></ul>
+    </div>
+  </header>
   <main id="map"></main>
-  <div id="pinned" class="box" role="status" hidden></div>
+  <div id="pinned" class="box draggable" role="status" hidden></div>
+  <div id="selected-route" class="box draggable" role="status" hidden></div>
   <div id="tooltip" class="box" role="tooltip" hidden></div>
   <script src="vendor/maplibre-gl/maplibre-gl.js"></script>
   <script src="data/stops.js"></script>
+  <script src="data/shapes.js"></script>
+  <script src="search.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

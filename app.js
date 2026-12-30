@@ -1,14 +1,52 @@
 (() => {
   "use strict";
 
-  const { routes, stops, commuter } = window.BUS_DATA;
+  const { routes, termini, commuter } = window.BUS_DATA;
+  const shapes = window.BUS_SHAPES;
   const commuterRoutes = new Set(commuter); // Based on official categories.
+
+  // Bits telling in which directions a route serves a stop.
+  const DIRECTION_BITS = [1, 2]; // Outbound, inbound.
+  const BOTH_DIRECTIONS = 3;
+  const stops = window.BUS_DATA.stops.map(([lon, lat, stations]) => ({
+    position: [lon, lat],
+    stations: stations.map(([name, bearings, served]) => ({
+      name,
+      bearings: bearings ? bearings.split(",") : [],
+      served: served.map((code) => ({
+        route: code >> 2,
+        directions: code & 3,
+      })),
+    })),
+  }));
+
+  /** For every route: stop index -> directions in which it is served. */
+  const routeStops = routes.map(() => new Map());
+  stops.forEach(({ stations }, index) => {
+    for (const { served } of stations) {
+      for (const { route, directions } of served) {
+        const known = routeStops[route].get(index) ?? 0;
+        routeStops[route].set(index, known | directions);
+      }
+    }
+  });
+
+  /** Stops of a route in the given directions. */
+  function stopsOf({ route, directions = BOTH_DIRECTIONS }) {
+    return [...routeStops[route]]
+      .filter(([, served]) => served & directions)
+      .map(([index]) => index);
+  }
 
   // OSM Bright, hosted by OpenFreeMap (no API key needed).
   const STYLE_URL = "https://tiles.openfreemap.org/styles/bright";
   const DOT_COLOR = "#173f8a";
+  const MARK_COLOR = "#e3001b";
+  const LINES_BELOW_DOTS = 13; // Zoom level from which dots cover the lines.
   const HIT_RADIUS = 6; // Extra pixels around the cursor, for small dots.
   const EDGE = 8; // Minimum gap between a box and the window edge.
+  const CORNER_GAP = 14; // Between the route box and the edges of the map.
+  const DRAG_THRESHOLD = 4;
   const ANCHOR_GAP = 14; // Gap between a box and its cursor or stop.
   // CSS class by route name, for routes that are not commuter buses.
   const CATEGORIES = [
@@ -23,12 +61,39 @@
     [/^黃/, "yellow"],
   ];
 
+  // Lines need more contrast than the labels in the boxes.
+  const LINE_COLORS = {
+    "": "#52627f",
+    trunk: "#111",
+    local: "#6abf4b",
+    commuter: "#ee6fa4",
+    "new-bus": "#3fb0ea",
+    red: "#c8102e",
+    blue: "#0066b3",
+    green: "#00754a",
+    brown: "#8f5f1f",
+    orange: "#f7a823",
+    yellow: "#e6b800",
+  };
+  const BEARINGS = {
+    N: "往北",
+    NE: "往東北",
+    E: "往東",
+    SE: "往東南",
+    S: "往南",
+    SW: "往西南",
+    W: "往西",
+    NW: "往西北",
+  };
+
   const mapElement = document.getElementById("map");
+  const suggestions = document.getElementById("options");
   const tooltip = document.getElementById("tooltip"); // Follows the cursor.
   const pinnedBox = document.getElementById("pinned"); // Stays on a click.
+  const routeBox = document.getElementById("selected-route");
 
   const bounds = stops.reduce(
-    (box, [lon, lat]) => box.extend([lon, lat]),
+    (box, { position }) => box.extend(position),
     new maplibregl.LngLatBounds(),
   );
   const [west, south, east, north] = bounds.toArray().flat();
@@ -64,12 +129,11 @@
   }
 
   function toPoint(index) {
-    const [lon, lat] = stops[index];
     return {
       type: "Feature",
       id: index,
       properties: {},
-      geometry: { type: "Point", coordinates: [lon, lat] },
+      geometry: { type: "Point", coordinates: stops[index].position },
     };
   }
 
@@ -77,12 +141,12 @@
     return { type: "FeatureCollection", features };
   }
 
+  function byZoom(...pairs) {
+    return ["interpolate", ["linear"], ["zoom"], ...pairs.flat()];
+  }
+
   /** Circle paint that grows with the zoom level, plus `extra` pixels. */
   function dotPaint(color, extra) {
-    const byZoom = (...pairs) => [
-      "interpolate", ["linear"], ["zoom"],
-      ...pairs.flatMap(([zoom, size]) => [zoom, size]),
-    ];
     return {
       "circle-color": color,
       "circle-radius": byZoom(
@@ -104,7 +168,18 @@
       type: "geojson",
       data: toCollection(stops.map((_, index) => toPoint(index))),
     });
-    map.addSource("active", { type: "geojson", data: toCollection([]) });
+    for (const id of [
+      "shapes",
+      "route-stops",
+      "active",
+      "marked-stops",
+      "preview-route",
+    ]) {
+      map.addSource(id, { type: "geojson", data: toCollection([]) });
+    }
+    // Lines pass under the dots, except in the overview, where the dense dots
+    // would hide them.
+    addLines("shapes-near", { minzoom: LINES_BELOW_DOTS }, firstLabel);
     map.addLayer(
       {
         id: "stops",
@@ -114,13 +189,83 @@
       },
       firstLabel,
     );
+    addLines("shapes-far", { maxzoom: LINES_BELOW_DOTS }, firstLabel);
+    map.addLayer({
+      id: "route-stops",
+      type: "circle",
+      source: "route-stops",
+      paint: dotPaint("#ff7a00", 1.8),
+    });
     map.addLayer({
       id: "active",
       type: "circle",
       source: "active",
       paint: dotPaint("#e4572e", 2.5),
     });
+    addPreviewLine("preview-glow", {
+      "line-color": MARK_COLOR,
+      // The animation sets these on every frame.
+      "line-width-transition": { duration: 0 },
+      "line-opacity-transition": { duration: 0 },
+    });
+    addPreviewLine("preview-outline", {
+      "line-color": "#fff",
+      "line-width": byZoom([10, 6], [14, 8], [18, 11]),
+    });
+    addPreviewLine("preview-line", {
+      "line-color": MARK_COLOR,
+      "line-width": byZoom([10, 3.5], [14, 5], [18, 7]),
+    });
+    map.addLayer({
+      id: "marked-stops",
+      type: "circle",
+      source: "marked-stops",
+      paint: dotPaint(MARK_COLOR, 2.5),
+    });
+    drawSelection(); // Something may have been selected while loading.
   });
+
+  function addPreviewLine(id, paint) {
+    map.addLayer({
+      id,
+      type: "line",
+      source: "preview-route",
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint,
+    });
+  }
+
+  /** Add the route lines on top of a white outline. */
+  function addLines(id, zoomRange, before) {
+    const layout = { "line-cap": "round", "line-join": "round" };
+    // Keep right, so that both directions of a road stay visible.
+    const offset = byZoom([10, 1], [14, 2], [18, 3]);
+    const layer = { type: "line", source: "shapes", layout, ...zoomRange };
+    map.addLayer(
+      {
+        ...layer,
+        id: `${id}-outline`,
+        paint: {
+          "line-color": "#fff",
+          "line-offset": offset,
+          "line-width": byZoom([10, 4], [14, 6.5], [18, 9]),
+        },
+      },
+      before,
+    );
+    map.addLayer(
+      {
+        ...layer,
+        id,
+        paint: {
+          "line-color": ["get", "color"],
+          "line-offset": offset,
+          "line-width": byZoom([10, 2.2], [14, 3.8], [18, 5.5]),
+        },
+      },
+      before,
+    );
+  }
 
   /** Return the index of the stop nearest to a map pixel, or null. */
   function findStop({ x, y }) {
@@ -135,7 +280,7 @@
     let nearest = null;
     let shortest = Infinity;
     for (const { id } of hits) {
-      const position = map.project(stops[id].slice(0, 2));
+      const position = map.project(stops[id].position);
       const distance = Math.hypot(position.x - x, position.y - y);
       if (distance < shortest) {
         shortest = distance;
@@ -152,19 +297,43 @@
     );
   }
 
+  function createRoute(tag, index) {
+    const element = document.createElement(tag);
+    element.textContent = routes[index];
+    element.className = `route ${routeClass(index)}`;
+    return element;
+  }
+
+  function createRouteList(served) {
+    const list = document.createElement("ul");
+    list.className = "routes";
+    list.append(...served.map(({ route }) => createRoute("li", route)));
+    return list;
+  }
+
+  /** Like createRouteList, with buttons that select a route. */
+  function createRouteButtons(served) {
+    const list = document.createElement("ul");
+    list.className = "routes";
+    for (const { route, directions } of served) {
+      const button = createRoute("button", route);
+      button.type = "button";
+      button.dataset.route = route;
+      button.dataset.directions = directions;
+      const item = document.createElement("li");
+      item.append(button);
+      list.append(item);
+    }
+    return list;
+  }
+
   /** Fill a box with the station name(s) and routes of a stop. */
   function renderBox(box, index) {
-    const content = stops[index][2].flatMap(([name, served]) => {
+    const createList = box === pinnedBox ? createRouteButtons : createRouteList;
+    const content = stops[index].stations.flatMap(({ name, served }) => {
       const heading = document.createElement("h2");
       heading.textContent = name;
-      const list = document.createElement("ul");
-      for (const routeIndex of served) {
-        const item = document.createElement("li");
-        item.textContent = routes[routeIndex];
-        item.className = routeClass(routeIndex);
-        list.append(item);
-      }
-      return [heading, list];
+      return [heading, createList(served)];
     });
     box.replaceChildren(...content);
     box.hidden = false;
@@ -186,15 +355,49 @@
     };
     const left = fit(origin.left + x, box.offsetWidth, window.innerWidth);
     const top = fit(origin.top + y, box.offsetHeight, window.innerHeight);
-    box.style.transform = `translate(${left}px, ${top}px)`;
+    moveBox(box, left, top);
   }
 
   let hovered = null;
-  let pinned = null;
+  let pinned = null; // Selected stop.
+  // Selected route as { route, directions }. Together with a pinned stop, it
+  // was picked from the box of that stop.
+  let selectedRoute = null;
+  let suggested = null; // Stop pointed at in the suggestions.
+
+  // Boxes moved by the user -> their position in the window.
+  const draggedTo = new Map();
 
   function updateHighlight() {
-    const highlighted = [pinned, hovered].filter((index) => index !== null);
-    map.getSource("active")?.setData(toCollection(highlighted.map(toPoint)));
+    const isPlain = hovered !== null && hovered !== pinned;
+    map
+      .getSource("active")
+      ?.setData(toCollection(isPlain ? [toPoint(hovered)] : []));
+  }
+
+  function createRing() {
+    const element = document.createElement("div");
+    element.className = "ring";
+    element.ariaHidden = "true";
+    return new maplibregl.Marker({ element });
+  }
+
+  const pinnedRing = createRing();
+  const suggestedRing = createRing();
+
+  /** Mark the selected and the suggested stop with a red dot and a ring. */
+  function updateMarks() {
+    const marks = [[pinnedRing, pinned]];
+    // One ring is enough if both are the same stop.
+    marks.push([suggestedRing, suggested === pinned ? null : suggested]);
+    for (const [ring, index] of marks) {
+      if (index === null) ring.remove();
+      else ring.setLngLat(stops[index].position).addTo(map);
+    }
+    const marked = marks.map(([, index]) => index).filter((i) => i !== null);
+    map
+      .getSource("marked-stops")
+      ?.setData(toCollection(marked.map(toPoint)));
   }
 
   function setHovered(index, point) {
@@ -209,10 +412,79 @@
     if (!tooltip.hidden) placeBox(tooltip, point);
   }
 
-  /** Keep the pinned box next to its stop while the map moves. */
+  function moveBox(box, x, y) {
+    box.style.transform = `translate(${x}px, ${y}px)`;
+  }
+
+  /** Put a box where the user dropped it, but inside the window. */
+  function placeDragged(box) {
+    const { x, y } = draggedTo.get(box);
+    const right = window.innerWidth - EDGE - box.offsetWidth;
+    const bottom = window.innerHeight - EDGE - box.offsetHeight;
+    const top = Math.min(mapElement.offsetTop + EDGE, bottom);
+    moveBox(
+      box,
+      Math.max(EDGE, Math.min(x, right)),
+      Math.max(top, Math.min(y, bottom)),
+    );
+  }
+
+  /** Put the route box in the first corner that the pinned box leaves free. */
+  function placeRouteBox() {
+    if (routeBox.hidden) return;
+    if (draggedTo.has(routeBox)) {
+      placeDragged(routeBox);
+      return;
+    }
+    const { offsetWidth: width, offsetHeight: height } = routeBox;
+    const right = window.innerWidth - CORNER_GAP - width;
+    const top = mapElement.offsetTop + CORNER_GAP;
+    const bottom = window.innerHeight - CORNER_GAP - height;
+    const corners = [
+      [CORNER_GAP, top],
+      [right, top],
+      [CORNER_GAP, bottom],
+    ];
+    const other = pinnedBox.getBoundingClientRect(); // Empty while hidden.
+    const isFree = ([x, y]) =>
+      x + width < other.left || x > other.right ||
+      y + height < other.top || y > other.bottom;
+    moveBox(routeBox, ...(corners.find(isFree) ?? corners[0]));
+  }
+
+  /** Show the name and the termini of the selected route. */
+  function renderRouteBox() {
+    if (selectedRoute === null) {
+      routeBox.hidden = true;
+      draggedTo.delete(routeBox);
+      return;
+    }
+    const { route, directions } = selectedRoute;
+    const heading = document.createElement("h2");
+    heading.append(createRoute("span", route));
+    const ends = document.createElement("p");
+    const [departure, destination] = termini[route];
+    // Some routes have no inbound buses at all.
+    const available = [...routeStops[route].values()].reduce((a, b) => a | b);
+    const [outbound, inbound] = DIRECTION_BITS;
+    ends.textContent = {
+      [outbound]: `${departure} → ${destination}`,
+      [inbound]: `${destination} → ${departure}`,
+      [BOTH_DIRECTIONS]: `${departure} ↔ ${destination}`,
+    }[directions & available];
+    routeBox.replaceChildren(heading, ends);
+    routeBox.hidden = false;
+    placeRouteBox();
+  }
+
+  /** Keep the pinned box next to its stop until the user drags it away. */
   function placePinned() {
     if (pinned === null) return;
-    const point = map.project(stops[pinned].slice(0, 2));
+    if (draggedTo.has(pinnedBox)) {
+      placeDragged(pinnedBox);
+      return;
+    }
+    const point = map.project(stops[pinned].position);
     const { clientWidth, clientHeight } = mapElement;
     const visible =
       point.x >= 0 && point.x <= clientWidth &&
@@ -221,19 +493,194 @@
     if (visible) placeBox(pinnedBox, point);
   }
 
-  /** Pin a stop, replacing the previous one; null removes the pinned box. */
-  function setPinned(index) {
-    if (index === pinned) return;
-    pinned = index;
-    if (index === null) {
-      pinnedBox.hidden = true;
-    } else {
-      tooltip.hidden = true;
-      renderBox(pinnedBox, index);
-      pinnedBox.scrollTop = 0;
-      placePinned();
+  /** Decode a line in the Encoded Polyline Algorithm Format (Google). */
+  function decodeLine(text) {
+    const line = [];
+    let i = 0;
+    const next = () => {
+      let value = 0;
+      let shift = 0;
+      let chunk;
+      do {
+        chunk = text.charCodeAt(i) - 63;
+        i += 1;
+        value |= (chunk & 0x1f) << shift;
+        shift += 5;
+      } while (chunk >= 0x20);
+      return value & 1 ? ~(value >> 1) : value >> 1;
+    };
+    let lat = 0;
+    let lon = 0;
+    while (i < text.length) {
+      lat += next();
+      lon += next();
+      line.push([lon / 1e5, lat / 1e5]);
     }
+    return line;
+  }
+
+  /** Shape of a route in the given directions (see DIRECTION_BITS). */
+  function toShape({ route, directions = BOTH_DIRECTIONS }) {
+    const lines = DIRECTION_BITS.flatMap((bit, direction) =>
+      directions & bit ? shapes[route][direction] : [],
+    );
+    return {
+      type: "Feature",
+      properties: { color: LINE_COLORS[routeClass(route)] },
+      geometry: {
+        type: "MultiLineString",
+        coordinates: lines.map(decodeLine),
+      },
+    };
+  }
+
+  /** Routes to draw for the current selection. */
+  function selectedShapes() {
+    if (selectedRoute !== null) return [toShape(selectedRoute)];
+    if (pinned === null) return [];
+    // A pole usually serves one direction; the other one uses the pole across
+    // the road and is left out.
+    const served = stops[pinned].stations.flatMap((station) => station.served);
+    // Uncategorised routes go first, below the coloured ones.
+    const plainFirst = ({ route }) => (routeClass(route) ? 1 : 0);
+    return served
+      .toSorted((a, b) => plainFirst(a) - plainFirst(b))
+      .map(toShape);
+  }
+
+  function drawSelection() {
+    map.getSource("shapes")?.setData(toCollection(selectedShapes()));
+    const marked = selectedRoute === null ? [] : stopsOf(selectedRoute);
+    map.getSource("route-stops")?.setData(toCollection(marked.map(toPoint)));
     updateHighlight();
+    updateMarks();
+  }
+
+  function isSelectedRoute({ route, directions }) {
+    return (
+      selectedRoute?.route === route && selectedRoute.directions === directions
+    );
+  }
+
+  /** Replace the selection: a stop, a route, or a route at a stop. */
+  function select({ stop = null, route = null }) {
+    selectedRoute = route;
+    if (stop !== pinned) {
+      pinned = stop;
+      draggedTo.delete(pinnedBox);
+      if (stop === null) {
+        pinnedBox.hidden = true;
+      } else {
+        tooltip.hidden = true;
+        renderBox(pinnedBox, stop);
+        pinnedBox.scrollTop = 0;
+        placePinned();
+      }
+    }
+    for (const button of pinnedBox.querySelectorAll("button")) {
+      button.ariaPressed = String(isSelectedRoute(toRoute(button)));
+    }
+    renderRouteBox();
+    drawSelection();
+  }
+
+  function toRoute({ dataset }) {
+    return {
+      route: Number(dataset.route),
+      directions: Number(dataset.directions),
+    };
+  }
+
+  function routeBounds(route) {
+    const area = new maplibregl.LngLatBounds();
+    for (const line of toShape(route).geometry.coordinates) {
+      for (const position of line) area.extend(position);
+    }
+    for (const index of stopsOf(route)) area.extend(stops[index].position);
+    return area;
+  }
+
+  /** Bring a stop or a whole route into view. */
+  function show({ stop, route }) {
+    if (stop === undefined) {
+      map.fitBounds(routeBounds(route), { padding: 40, maxZoom: 15 });
+    } else {
+      map.flyTo({
+        center: stops[stop].position,
+        zoom: Math.max(map.getZoom(), 15),
+      });
+    }
+  }
+
+  /** Move the map if the suggested stop or route cannot be seen on it. */
+  function reveal({ stop, route }) {
+    const area = mapElement.getBoundingClientRect();
+    const cover = suggestions.getBoundingClientRect();
+    const isVisible = (position) => {
+      const point = map.project(position);
+      const x = area.left + point.x;
+      const y = area.top + point.y;
+      const covered =
+        x > cover.left && x < cover.right && y > cover.top && y < cover.bottom;
+      return (
+        !covered &&
+        x > area.left && x < area.right && y > area.top && y < area.bottom
+      );
+    };
+    const indices = stop === undefined ? stopsOf(route) : [stop];
+    const positions = indices.map((index) => stops[index].position);
+    if (stop === undefined) {
+      positions.push(...toShape(route).geometry.coordinates.flat());
+    }
+    if (positions.some(isVisible)) return;
+    // Use the space beside the suggestions, or below them on narrow screens.
+    const beside = cover.left - area.left > area.width / 2;
+    const right = beside ? area.right - cover.left : 0;
+    const top = beside ? 0 : Math.max(0, cover.bottom - area.top);
+    if (stop === undefined) {
+      const margin = Math.min(30, (area.height - top) / 4);
+      map.fitBounds(routeBounds(route), {
+        padding: {
+          top: top + margin,
+          bottom: margin,
+          left: margin,
+          right: right + margin,
+        },
+        maxZoom: 15,
+        duration: 500,
+      });
+    } else {
+      map.easeTo({
+        center: stops[stop].position,
+        offset: [-right / 2, top / 2],
+        duration: 500,
+      });
+    }
+  }
+
+  let animation = 0;
+
+  /**
+   * Mark a suggested stop, or a suggested route with a red line that glows.
+   * Without either, remove the mark.
+   */
+  function setPreview({ stop = null, route = null } = {}) {
+    cancelAnimationFrame(animation);
+    suggested = stop;
+    updateMarks();
+    const source = map.getSource("preview-route");
+    if (!source) return;
+    source.setData(toCollection(route === null ? [] : [toShape(route)]));
+    if (route === null) return;
+
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const draw = (time) => {
+      const phase = still ? 0.5 : (time % 1100) / 1100;
+      map.setPaintProperty("preview-glow", "line-width", 6 + 26 * phase);
+      map.setPaintProperty("preview-glow", "line-opacity", 0.6 * (1 - phase));
+      if (!still) animation = requestAnimationFrame(draw);
+    };
+    draw(performance.now());
   }
 
   // Handle at most one pointer position per frame.
@@ -250,13 +697,138 @@
     // Marking the stop as hovered first keeps its hover box from reopening
     // under a resting cursor when the second click unpins it.
     setHovered(index, point);
-    setPinned(index === pinned ? null : index);
+    select({ stop: index === pinned ? null : index });
   });
   map.on("movestart", () => setHovered(null));
   map.on("move", placePinned);
   map.on("resize", placePinned);
+  map.on("moveend", placeRouteBox);
+  map.on("resize", placeRouteBox);
+
+  /** Let the user drag a box by any part of it, including its buttons. */
+  function makeDraggable(box) {
+    let grab = null; // Pointer and box positions when the button went down.
+    let dragging = false;
+
+    box.addEventListener("pointerdown", (event) => {
+      const area = box.getBoundingClientRect();
+      const onScrollbar = event.clientX - area.left > box.clientWidth;
+      if (event.button !== 0 || onScrollbar) return;
+      document.querySelector(".front")?.classList.remove("front");
+      box.classList.add("front");
+      grab = {
+        x: event.clientX,
+        y: event.clientY,
+        left: area.left,
+        top: area.top,
+      };
+    });
+    // On the window, as a fast pointer leaves the box before the first event.
+    window.addEventListener("pointermove", (event) => {
+      if (grab === null) return;
+      const dx = event.clientX - grab.x;
+      const dy = event.clientY - grab.y;
+      if (!dragging) {
+        // A click may shake a little without being meant as a drag.
+        if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+        dragging = true;
+        box.setPointerCapture(event.pointerId);
+        box.classList.add("dragging");
+      }
+      draggedTo.set(box, { x: grab.left + dx, y: grab.top + dy });
+      placeDragged(box);
+    });
+    const drop = () => {
+      grab = null;
+      box.classList.remove("dragging");
+      // Wait for the click that may follow; it still belongs to the drag.
+      setTimeout(() => {
+        dragging = false;
+      });
+    };
+    window.addEventListener("pointerup", drop);
+    window.addEventListener("pointercancel", drop);
+    box.addEventListener(
+      "click",
+      (event) => {
+        if (dragging) event.stopImmediatePropagation();
+      },
+      { capture: true },
+    );
+  }
+
+  makeDraggable(pinnedBox);
+  makeDraggable(routeBox);
+
+  pinnedBox.addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    const route = toRoute(button);
+    if (isSelectedRoute(route)) {
+      select({ stop: pinned }); // Back to all routes of the stop.
+    } else {
+      select({ stop: pinned, route });
+      show({ route });
+    }
+  });
   map.getCanvasContainer().addEventListener("mouseleave", () => {
     cancelAnimationFrame(frame);
     setHovered(null);
+  });
+
+  // Numbers sort by value and Chinese by Zhuyin, where supported.
+  const { compare } = new Intl.Collator("zh-Hant-TW-u-co-zhuyin", {
+    numeric: true,
+  });
+  const byLabel = (a, b) => compare(a.label, b.label);
+
+  const routeOptions = routes
+    .map((name, index) => ({
+      type: "route",
+      name,
+      label: name,
+      route: { route: index, directions: BOTH_DIRECTIONS },
+    }))
+    .sort(byLabel);
+  const stopOptions = stops
+    .flatMap(({ stations }, stop) =>
+      stations.map(({ name, bearings, served }) => {
+        const direction = bearings.map((code) => BEARINGS[code]).join("、");
+        const label = direction ? `${name}（${direction}）` : name;
+        return { type: "stop", name, label, stop, served };
+      }),
+    )
+    .sort(byLabel);
+
+  let revealTimer = 0;
+  window.createSearch({
+    input: document.querySelector("#search input"),
+    list: suggestions,
+    options: [...routeOptions, ...stopOptions],
+    render(option) {
+      if (option.type === "route") {
+        return createRoute("span", option.route.route);
+      }
+      const content = document.createDocumentFragment();
+      const label = document.createElement("strong");
+      label.textContent = option.label;
+      // More routes would not fit on the line anyway.
+      content.append(label, createRouteList(option.served.slice(0, 12)));
+      return content;
+    },
+    onPreview(option) {
+      clearTimeout(revealTimer);
+      if (option === null) {
+        setPreview();
+        return;
+      }
+      setPreview(option);
+      // Do not move the map while the mouse just passes over the list.
+      revealTimer = setTimeout(() => reveal(option), 150);
+    },
+    onSelect({ stop, route }) {
+      select({ stop, route });
+      show({ stop, route });
+    },
   });
 })();
