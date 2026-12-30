@@ -1,0 +1,57 @@
+/* Written by scripts/build_fonts.py. Only phones load this file. */
+
+:root {
+  --font: "Glow Sans Compressed", "PingFang TC", sans-serif;
+}
+
+@font-face {
+  font-family: "Glow Sans Compressed";
+  src: url("GlowSansTC-Compressed-Regular.woff2") format("woff2");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Glow Sans Compressed";
+  src: url("GlowSansSC-Compressed-Regular.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+2027, U+30FB, U+503C, U+544A, U+586B, U+5DD4, U+614E, U+6559, U+6E05, U+771F, U+93AE, U+985B;
+}
+
+@font-face {
+  font-family: "Noto Sans Regular";
+  src: url("GlowSansTC-Compressed-Regular.woff2") format("woff2");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Noto Sans Regular";
+  src: url("GlowSansSC-Compressed-Regular.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+2027, U+30FB, U+503C, U+544A, U+586B, U+5DD4, U+614E, U+6559, U+6E05, U+771F, U+93AE, U+985B;
+}
+
+@font-face {
+  font-family: "Noto Sans Bold";
+  src: url("GlowSansTC-Compressed-Regular.woff2") format("woff2");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Noto Sans Bold";
+  src: url("GlowSansSC-Compressed-Regular.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+2027, U+30FB, U+503C, U+544A, U+586B, U+5DD4, U+614E, U+6559, U+6E05, U+771F, U+93AE, U+985B;
+}
+
+@font-face {
+  font-family: "Noto Sans Italic";
+  src: url("GlowSansTC-Compressed-Regular.woff2") format("woff2");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Noto Sans Italic";
+  src: url("GlowSansSC-Compressed-Regular.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+2027, U+30FB, U+503C, U+544A, U+586B, U+5DD4, U+614E, U+6559, U+6E05, U+771F, U+93AE, U+985B;
+}

@@ -204,6 +204,7 @@ h1 {
 .draggable {
   max-height: calc(100vh - 16px);
   overflow-y: auto;
+  background: rgb(255 255 255 / 85%);
   cursor: grab;
   touch-action: none; /* Fingers drag the box instead of the page. */
   user-select: none;
@@ -232,21 +233,57 @@ h1 {
   line-height: 1.45;
 }
 
-#pinned button {
+#pinned .route {
   display: block;
   border: 0;
   font-family: inherit;
   cursor: pointer;
 }
 
-#pinned button:hover {
+#pinned .route:hover {
   outline: 2px solid #9db0d3;
 }
 
-#pinned button:focus-visible,
-#pinned button[aria-pressed="true"] {
+#pinned .route:focus-visible,
+#pinned .route[aria-pressed="true"] {
   outline: 2.5px solid #ff7a00; /* Same colour as the stops of the route. */
   outline-offset: 1px;
+}
+
+/* Larger than its icon, so that fingers hit it easily. */
+.fold {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  background: url("icons/minus.svg") center / 13px no-repeat;
+  opacity: 0.65;
+  cursor: pointer;
+}
+
+.fold[aria-expanded="false"] {
+  background-image: url("icons/plus.svg");
+}
+
+.fold:hover,
+.fold:focus-visible {
+  outline: 0;
+  opacity: 1;
+}
+
+.fold:focus-visible {
+  background-size: 17px;
+}
+
+.fold + h2 {
+  padding-right: 30px;
+}
+
+.folded .routes {
+  display: none;
 }
 
 .box[hidden] {
@@ -263,6 +300,10 @@ h1 {
   font-size: 17px;
   font-weight: 700;
   line-height: 1.35;
+}
+
+.folded h2:last-of-type {
+  margin-bottom: 0;
 }
 
 .routes {

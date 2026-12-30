@@ -1,4 +1,4 @@
-(() => {
+(async () => {
   "use strict";
 
   const { routes, termini, commuter } = window.BUS_DATA;
@@ -43,11 +43,20 @@
   const DOT_COLOR = "#173f8a";
   const MARK_COLOR = "#e3001b";
   const LINES_BELOW_DOTS = 13; // Zoom level from which dots cover the lines.
+  const LABEL_ZOOM = 14; // Zoom level from which the stops show their names.
+  const ALL_LABELS_ZOOM = 16; // Same, including names without a free place.
+  const LABEL_SIZE = 11;
+  const LABEL_INTERVAL = 150; // Milliseconds between updates while moving.
   const HIT_RADIUS = 6; // Extra pixels around the cursor, for small dots.
   const EDGE = 8; // Minimum gap between a box and the window edge.
   const CORNER_GAP = 14; // Between the route box and the edges of the map.
   const DRAG_THRESHOLD = 4;
   const ANCHOR_GAP = 14; // Gap between a box and its cursor or stop.
+  const LABEL_FONT = "Noto Sans Regular"; // Font of the base map.
+  const FONT_TIMEOUT = 5000; // Longest wait for the fonts, in milliseconds.
+  // Radius of the dots by zoom level.
+  const DOT_SIZES = [[9, 1.1], [11, 1.9], [13, 3.4], [15, 5.5], [18, 9]];
+  const ROUTE_DOT_EXTRA = 1.8; // The stops of a selected route are larger.
   // CSS class by route name, for routes that are not commuter buses.
   const CATEGORIES = [
     [/幹線/, "trunk"],
@@ -86,6 +95,29 @@
     NW: "往西北",
   };
 
+  // Phones use the fonts of this style sheet; other screens load none.
+  const phoneFonts = window.matchMedia(
+    document.getElementById("phone-fonts").media,
+  );
+
+  function loadFonts() {
+    return Promise.allSettled([...document.fonts].map((font) => font.load()));
+  }
+
+  // The map draws every character once and keeps the picture, so the fonts
+  // should be ready before.
+  let fontsAreLate = false;
+  const firstFonts = loadFonts();
+  await Promise.race([
+    firstFonts,
+    new Promise((resolve) => {
+      setTimeout(() => {
+        fontsAreLate = true;
+        resolve();
+      }, FONT_TIMEOUT);
+    }),
+  ]);
+
   const mapElement = document.getElementById("map");
   const suggestions = document.getElementById("options");
   const tooltip = document.getElementById("tooltip"); // Follows the cursor.
@@ -108,11 +140,16 @@
     dragRotate: false,
     pitchWithRotate: false,
     touchPitch: false,
-    localIdeographFontFamily:
-      '"Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif',
+    localIdeographFontFamily: getComputedStyle(
+      document.documentElement,
+    ).getPropertyValue("--font"),
     attributionControl: {
       compact: true,
-      customAttribution: "臺北市政府、新北市政府",
+      customAttribution: [
+        "臺北市政府、新北市政府",
+        // Required by the licence of the icons.
+        'Uicons by <a href="https://www.flaticon.com/uicons">Flaticon</a>',
+      ],
     },
   });
   map.touchZoomRotate.disableRotation();
@@ -150,13 +187,27 @@
     return {
       "circle-color": color,
       "circle-radius": byZoom(
-        [9, 1.1 + extra], [11, 1.9 + extra], [13, 3.4 + extra],
-        [15, 5.5 + extra], [18, 9 + extra],
+        ...DOT_SIZES.map(([zoom, radius]) => [zoom, radius + extra]),
       ),
       "circle-stroke-color": "#fff",
       "circle-stroke-width": byZoom([10, 0], [12, 0.6], [15, 1.5]),
     };
   }
+
+  let servedGlyphs = null; // Address of the characters of the base map.
+
+  /**
+   * Choose where the text on the map comes from, and draw it again. Without an
+   * address, the map draws all characters with the local fonts.
+   */
+  function updateMapFonts() {
+    map.setGlyphs(phoneFonts.matches ? null : servedGlyphs);
+  }
+
+  map.once("style.load", () => {
+    servedGlyphs = map.getGlyphs();
+    if (phoneFonts.matches) updateMapFonts();
+  });
 
   map.on("load", () => {
     collapseAttribution();
@@ -170,6 +221,7 @@
     });
     for (const id of [
       "shapes",
+      "labels",
       "route-stops",
       "active",
       "marked-stops",
@@ -190,11 +242,12 @@
       firstLabel,
     );
     addLines("shapes-far", { maxzoom: LINES_BELOW_DOTS }, firstLabel);
+    addLabels();
     map.addLayer({
       id: "route-stops",
       type: "circle",
       source: "route-stops",
-      paint: dotPaint("#ff7a00", 1.8),
+      paint: dotPaint("#ff7a00", ROUTE_DOT_EXTRA),
     });
     map.addLayer({
       id: "active",
@@ -224,6 +277,57 @@
     });
     drawSelection(); // Something may have been selected while loading.
   });
+
+  /** Draw a white rounded rectangle that stretches around the label text. */
+  function createLabelImage() {
+    const size = 24;
+    const corner = 8;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const context = canvas.getContext("2d");
+    context.beginPath();
+    context.roundRect(1, 1, size - 2, size - 2, corner - 1);
+    context.fillStyle = "#fff";
+    context.fill();
+    context.strokeStyle = "#9aa7bf";
+    context.lineWidth = 1.5;
+    context.stroke();
+    return context.getImageData(0, 0, size, size);
+  }
+
+  /** Add the names of the stops. Their places come from updateLabels. */
+  function addLabels() {
+    const middle = [[8, 16]]; // The part without the rounded corners.
+    map.addImage("label", createLabelImage(), {
+      pixelRatio: 2,
+      stretchX: middle,
+      stretchY: middle,
+    });
+    map.addLayer({
+      id: "labels",
+      type: "symbol",
+      source: "labels",
+      layout: {
+        "text-field": ["get", "name"],
+        "text-font": [LABEL_FONT],
+        "text-size": LABEL_SIZE,
+        "text-max-width": 100, // The names contain their line breaks.
+        "text-offset": ["array", "number", 2, ["get", "offset"]],
+        // Still hides the names of the base map that are in the way.
+        "text-overlap": "always",
+        "icon-image": "label",
+        "icon-text-fit": "both",
+        "icon-text-fit-padding": [2, 4, 2, 4],
+        "icon-overlap": "always",
+      },
+      paint: {
+        "text-color": "#17233b",
+        "text-opacity": 0.85,
+        "icon-opacity": 0.75,
+      },
+    });
+  }
 
   function addPreviewLine(id, paint) {
     map.addLayer({
@@ -327,6 +431,22 @@
     return list;
   }
 
+  /** Button that folds and unfolds the routes in the pinned box. */
+  function createFoldButton() {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "fold";
+    button.ariaLabel = "路線清單";
+    button.ariaExpanded = "true";
+    return button;
+  }
+
+  function toggleRoutes(button) {
+    const folded = pinnedBox.classList.toggle("folded");
+    button.ariaExpanded = String(!folded);
+    placePinned(); // The size of the box has changed.
+  }
+
   /** Fill a box with the station name(s) and routes of a stop. */
   function renderBox(box, index) {
     const createList = box === pinnedBox ? createRouteButtons : createRouteList;
@@ -335,9 +455,10 @@
       heading.textContent = name;
       return [heading, createList(served)];
     });
+    if (box === pinnedBox) content.unshift(createFoldButton());
     box.replaceChildren(...content);
     box.hidden = false;
-    box.classList.remove("wide");
+    box.classList.remove("wide", "folded");
     if (box.offsetHeight > window.innerHeight - 2 * EDGE) {
       box.classList.add("wide");
     }
@@ -548,10 +669,184 @@
       .map(toShape);
   }
 
+  const measure = document.createElement("canvas").getContext("2d");
+  measure.font = `${LABEL_SIZE}px "${LABEL_FONT}", sans-serif`;
+
+  /** Break long names, before the bracket if there is one. */
+  function wrapName(name) {
+    if (name.length <= 12) return [name];
+    const bracket = name.search(/[(（]/);
+    const at = bracket > 3 ? bracket : Math.ceil(name.length / 2);
+    return [name.slice(0, at), name.slice(at)];
+  }
+
+  // Name, size and position of the labels, in descending number of routes.
+  const createLabels = () => stops
+    .map(({ position, stations }, id) => {
+      const names = [...new Set(stations.map(({ name }) => name))];
+      const lines = names.flatMap(wrapName);
+      const widths = lines.map((line) => measure.measureText(line).width);
+      const { x, y } = maplibregl.MercatorCoordinate.fromLngLat(position);
+      const served = stations.flatMap((station) => station.served);
+      return {
+        id,
+        name: lines.join("\n"),
+        width: Math.max(...widths) + 9, // With the padding and the border.
+        height: 1.2 * LABEL_SIZE * lines.length + 5,
+        mercator: [x, y],
+        routeCount: new Set(served.map(({ route }) => route)).size,
+      };
+    })
+    .sort((a, b) => b.routeCount - a.routeCount || a.id - b.id);
+  let labels = createLabels();
+
+  function dotRadius(zoom) {
+    const next = DOT_SIZES.findIndex(([level]) => level > zoom);
+    if (next === 0) return DOT_SIZES[0][1];
+    if (next === -1) return DOT_SIZES.at(-1)[1];
+    const [fromZoom, from] = DOT_SIZES[next - 1];
+    const [toZoom, to] = DOT_SIZES[next];
+    return from + ((to - from) * (zoom - fromZoom)) / (toZoom - fromZoom);
+  }
+
+  let drawnLines = []; // Lines of the selection in Mercator coordinates.
+  let placed = { zoom: null, area: null, places: new Map() };
+
+  /** Area of the map in Mercator coordinates, enlarged on every side. */
+  function visibleArea(worldSize, margin) {
+    const { x, y } = maplibregl.MercatorCoordinate.fromLngLat(map.getCenter());
+    const reachX = ((0.5 + margin) * mapElement.clientWidth) / worldSize;
+    const reachY = ((0.5 + margin) * mapElement.clientHeight) / worldSize;
+    return [x - reachX, y - reachY, x + reachX, y + reachY];
+  }
+
+  /**
+   * Choose which labels to show and where. Moving the map at the same zoom
+   * level changes nothing until the prepared surroundings are used up.
+   */
+  function updateLabels(selectionChanged = false) {
+    const source = map.getSource("labels");
+    if (!source) return;
+    const zoom = map.getZoom();
+    if (selectedRoute === null && zoom < LABEL_ZOOM) {
+      if (placed.places.size > 0) source.setData(toCollection([]));
+      placed = { zoom: null, area: null, places: new Map() };
+      return;
+    }
+    const worldSize = 512 * 2 ** zoom;
+    const sameZoom = zoom === placed.zoom;
+    if (sameZoom && !selectionChanged) {
+      const [left, top, right, bottom] = visibleArea(worldSize, 0);
+      const { area } = placed;
+      if (
+        left >= area[0] && top >= area[1] &&
+        right <= area[2] && bottom <= area[3]
+      ) {
+        return;
+      }
+    }
+
+    const area = visibleArea(worldSize, 0.25);
+    const [left, top, right, bottom] = area;
+    const toPixels = ([x, y]) => [
+      (x - left) * worldSize,
+      (y - top) * worldSize,
+    ];
+    const onRoute =
+      selectedRoute === null ? null : new Set(stopsOf(selectedRoute));
+    const radius = dotRadius(zoom);
+    const candidates = [];
+    const dots = [];
+    for (const label of labels) {
+      const [mercatorX, mercatorY] = label.mercator;
+      if (
+        mercatorX < left || mercatorX > right ||
+        mercatorY < top || mercatorY > bottom
+      ) {
+        continue;
+      }
+      const [x, y] = toPixels(label.mercator);
+      const important = onRoute === null || onRoute.has(label.id);
+      const extra = onRoute !== null && important ? ROUTE_DOT_EXTRA : 0;
+      const full = radius + extra + 1.5; // With the white outline.
+      dots.push({ x, y, radius: full, important });
+      // The box of the pinned stop already shows its name.
+      if (important && label.id !== pinned) {
+        const { id, width, height } = label;
+        candidates.push({ id, x, y, width, height, gap: full + 3 });
+      }
+    }
+    const lines = [];
+    for (const line of drawnLines) {
+      for (let i = 1; i < line.length; i += 1) {
+        const [a, b] = [line[i - 1], line[i]];
+        const isOutside =
+          Math.max(a[0], b[0]) < left || Math.min(a[0], b[0]) > right ||
+          Math.max(a[1], b[1]) < top || Math.min(a[1], b[1]) > bottom;
+        if (!isOutside) lines.push([...toPixels(a), ...toPixels(b)]);
+      }
+    }
+    const places = window.placeLabels({
+      labels: candidates,
+      dots,
+      lines,
+      showAll: zoom >= ALL_LABELS_ZOOM,
+      previous: placed.places,
+    });
+    placed = { zoom, area, places };
+    const features = labels
+      .filter(({ id }) => places.has(id))
+      .map(({ id, name }) => {
+        const { offsetX, offsetY } = places.get(id);
+        const offset = [offsetX / LABEL_SIZE, offsetY / LABEL_SIZE];
+        return { ...toPoint(id), properties: { name, offset } };
+      });
+    source.setData(toCollection(features));
+  }
+
+  /** Use the fonts that have become available or that apply from now on. */
+  async function changeFonts() {
+    await loadFonts();
+    // Setting the font again makes the canvas look it up again.
+    measure.font = `${LABEL_SIZE}px "${LABEL_FONT}", sans-serif`;
+    labels = createLabels();
+    if (servedGlyphs !== null) {
+      updateMapFonts();
+      // Lay out the names of the base map again.
+      for (const [id, { type }] of Object.entries(map.getStyle().sources)) {
+        if (type === "vector") map.refreshTiles(id);
+      }
+    }
+    updateLabels(true);
+  }
+
+  phoneFonts.addEventListener("change", changeFonts);
+  if (fontsAreLate) firstFonts.then(changeFonts);
+
+  let labelTimer = null;
+
+  /** Update the labels at regular intervals while the map moves. */
+  function scheduleLabels() {
+    labelTimer ??= setTimeout(() => {
+      labelTimer = null;
+      updateLabels();
+    }, LABEL_INTERVAL);
+  }
+
   function drawSelection() {
-    map.getSource("shapes")?.setData(toCollection(selectedShapes()));
+    const drawn = selectedShapes();
+    map.getSource("shapes")?.setData(toCollection(drawn));
+    drawnLines = drawn.flatMap(({ geometry }) =>
+      geometry.coordinates.map((line) =>
+        line.map((position) => {
+          const { x, y } = maplibregl.MercatorCoordinate.fromLngLat(position);
+          return [x, y];
+        }),
+      ),
+    );
     const marked = selectedRoute === null ? [] : stopsOf(selectedRoute);
     map.getSource("route-stops")?.setData(toCollection(marked.map(toPoint)));
+    updateLabels(true);
     updateHighlight();
     updateMarks();
   }
@@ -577,7 +872,7 @@
         placePinned();
       }
     }
-    for (const button of pinnedBox.querySelectorAll("button")) {
+    for (const button of pinnedBox.querySelectorAll("button.route")) {
       button.ariaPressed = String(isSelectedRoute(toRoute(button)));
     }
     renderRouteBox();
@@ -702,6 +997,9 @@
   map.on("movestart", () => setHovered(null));
   map.on("move", placePinned);
   map.on("resize", placePinned);
+  map.on("move", scheduleLabels);
+  map.on("moveend", () => updateLabels());
+  map.on("resize", () => updateLabels());
   map.on("moveend", placeRouteBox);
   map.on("resize", placeRouteBox);
 
@@ -763,6 +1061,10 @@
   pinnedBox.addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (!button) return;
+    if (button.classList.contains("fold")) {
+      toggleRoutes(button);
+      return;
+    }
     const route = toRoute(button);
     if (isSelectedRoute(route)) {
       select({ stop: pinned }); // Back to all routes of the stop.
