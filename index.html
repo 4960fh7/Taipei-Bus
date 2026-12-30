@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>臺北公車地圖</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12' fill='%23173f8a' stroke='%23fff' stroke-width='4'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="vendor/maplibre-gl/maplibre-gl.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header><h1>臺北公車地圖</h1></header>
+  <main id="map"></main>
+  <div id="pinned" class="box" role="status" hidden></div>
+  <div id="tooltip" class="box" role="tooltip" hidden></div>
+  <script src="vendor/maplibre-gl/maplibre-gl.js"></script>
+  <script src="data/stops.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
