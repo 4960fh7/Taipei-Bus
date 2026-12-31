@@ -1,7 +1,7 @@
 (async () => {
   "use strict";
 
-  const { routes, termini, commuter, version } = window.BUS_DATA;
+  const { routes, termini, commuter, notes, version } = window.BUS_DATA;
   const shapes = window.BUS_SHAPES;
   const commuterRoutes = new Set(commuter); // Based on official categories.
 
@@ -10,12 +10,19 @@
   const BOTH_DIRECTIONS = 3;
   const stops = window.BUS_DATA.stops.map(([lon, lat, stations]) => ({
     position: [lon, lat],
-    stations: stations.map(([name, bearings, served]) => ({
+    stations: stations.map(([name, bearings, served, partial = []]) => ({
       name,
       bearings: bearings ? bearings.split(",") : [],
       served: served.map((code) => ({
         route: code >> 2,
         directions: code & 3,
+        // By direction: which buses stop here, if not all of the route do.
+        notes: DIRECTION_BITS.map((bit) => {
+          const at = partial.findIndex(
+            (value, i) => i % 2 === 0 && value === ((code & ~3) | bit),
+          );
+          return at === -1 ? "" : notes[partial[at + 1]];
+        }),
         ids: [[], []], // By direction; only known in live mode.
       })),
     })),
@@ -32,11 +39,28 @@
     }
   });
 
-  /** Stops of a route in the given directions. */
-  function stopsOf({ route, directions = BOTH_DIRECTIONS }) {
-    return [...routeStops[route]]
-      .filter(([, served]) => served & directions)
-      .map(([index]) => index);
+  // Routes whose buses go different ways. Their variants are only loaded when
+  // needed: route -> [{ label, ids, ways }, ...], where `ids` are the variants
+  // in the source and `ways` holds { lines, skipped } or null by direction.
+  const variedRoutes = new Set(window.BUS_DATA.varied);
+  let variants = new Map();
+
+  /** Directions in which a selection (see selectedRoute) serves a stop. */
+  function directionsAt(selection, stop) {
+    const { route, directions = BOTH_DIRECTIONS, variant = null } = selection;
+    const served = (routeStops[route].get(stop) ?? 0) & directions;
+    if (variant === null) return served;
+    return DIRECTION_BITS.filter((bit, direction) => {
+      const way = variants.get(route)[variant].ways[direction];
+      return served & bit && way !== null && !way.skipped.has(stop);
+    }).reduce((a, b) => a | b, 0);
+  }
+
+  /** Stops of a selection. */
+  function stopsOf(selection) {
+    return [...routeStops[selection.route].keys()].filter(
+      (stop) => directionsAt(selection, stop) !== 0,
+    );
   }
 
   // OSM Bright, hosted by OpenFreeMap (no API key needed).
@@ -470,17 +494,39 @@
     return list;
   }
 
-  /** Like createRouteList, with buttons that select a route. */
+  /** Text on the buses that stop at a place, in all directions served. */
+  function describeBuses({ route, directions, notes: [outbound, inbound] }) {
+    if (directions !== BOTH_DIRECTIONS) return outbound || inbound;
+    if (outbound === inbound) return outbound;
+    return [outbound, inbound]
+      .map((note, i) => note && `${toward(route, DIRECTION_BITS[i])}：${note}`)
+      .filter(Boolean)
+      .join("，");
+  }
+
+  /**
+   * Like createRouteList, with buttons that select a route. If only some buses
+   * of a route stop here, a text tells which ones.
+   */
   function createRouteButtons(served) {
     const list = document.createElement("ul");
     list.className = "routes";
-    for (const { route, directions } of served) {
+    for (const entry of served) {
+      const { route, directions } = entry;
       const button = createRoute("button", route);
       button.type = "button";
       button.dataset.route = route;
       button.dataset.directions = directions;
       const item = document.createElement("li");
       item.append(button);
+      const buses = describeBuses(entry);
+      if (buses) {
+        const variant = document.createElement("span");
+        variant.className = "variant";
+        variant.textContent = buses;
+        item.classList.add("partial");
+        item.append(variant);
+      }
       list.append(item);
     }
     return list;
@@ -512,9 +558,12 @@
     return { text, urgency, isStatus: false };
   }
 
-  let timeCells = []; // Elements with arrival times and their stop IDs.
+  let timeCells = []; // Elements for the arrivals and their stop IDs.
 
-  /** Like createRouteButtons, with one bus and its arrival time per row. */
+  /**
+   * Like createRouteButtons, with one bus and its arrival time per row. If the
+   * buses of a route go different ways, the row also tells which one it takes.
+   */
   function createArrivals(served) {
     const list = document.createElement("ul");
     for (const entry of served) {
@@ -526,17 +575,26 @@
         button.dataset.route = route;
         button.dataset.directions = bit;
         const time = document.createElement("span");
-        // The IDs may only arrive later, so they are not read yet.
-        timeCells.push({ time, getIds: () => entry.ids[direction] });
-        const item = document.createElement("li");
-        item.append(button, time);
+        const details = document.createElement("div");
+        details.className = "details";
         if (directions === BOTH_DIRECTIONS) {
           // Tells the two rows of the route apart.
           const end = document.createElement("span");
-          end.className = "toward";
           end.textContent = toward(route, bit);
-          button.after(end);
+          details.append(end);
         }
+        const variant = document.createElement("span");
+        variant.className = "variant";
+        details.append(variant);
+        // The IDs may only arrive later, so they are not read yet.
+        timeCells.push({
+          time,
+          variant,
+          note: entry.notes[direction],
+          getIds: () => entry.ids[direction],
+        });
+        const item = document.createElement("li");
+        item.append(button, details, time);
         list.append(item);
       });
     }
@@ -544,8 +602,10 @@
   }
 
   function updateArrivals() {
-    for (const { time, getIds } of timeCells) {
+    for (const { time, variant, note, getIds } of timeCells) {
       const { text, urgency } = describeArrival(live.getArrival(getIds()));
+      // The variant of the next bus, or else all that stop here.
+      variant.textContent = live.getVariant(getIds())?.label ?? note;
       time.textContent = text;
       time.className = `time ${urgency}`;
     }
@@ -631,8 +691,9 @@
 
   let hovered = null;
   let pinned = null; // Selected stop.
-  // Selected route as { route, directions }. Together with a pinned stop, it
-  // was picked from the box of that stop.
+  // Selected route as { route, directions, variant }. The variant is an index,
+  // or null for all of them. Together with a pinned stop, the route was picked
+  // from the box of that stop.
   let selectedRoute = null;
   let suggested = null; // Stop pointed at in the suggestions.
 
@@ -730,17 +791,23 @@
   function updateRouteTimes() {
     routeTimes = { common: new Map(), byStop: new Map() };
     if (!live.isOn || selectedRoute === null) return;
-    const { route, directions } = selectedRoute;
+    const { route, directions, variant } = selectedRoute;
+    const own = variant === null ? null : variants.get(route)[variant].ids;
     DIRECTION_BITS.forEach((bit, direction) => {
       if (!(directions & bit)) return;
-      const times = stopsOf({ route, directions: bit }).map((stop) => {
+      const served = stopsOf({ route, directions: bit, variant });
+      const all = served.map((stop) => {
         const ids = stops[stop].stations
           .flatMap(({ served }) => served)
           .filter((entry) => entry.route === route)
           .flatMap((entry) => entry.ids[direction]);
         const seconds = live.getArrival(ids);
-        return { stop, bit, seconds, ...describeArrival(seconds) };
+        const next = own === null ? null : live.getVariant(ids);
+        const isOther = next !== null && !own.has(next.id);
+        return { stop, bit, seconds, isOther, ...describeArrival(seconds) };
       });
+      // Buses of other variants say nothing about the selected one.
+      const times = all.filter(({ isOther }) => !isOther);
       if (times.length === 0) return;
       // Single stops that are left out do not matter for the whole route.
       const regular = times.filter(
@@ -748,7 +815,9 @@
       );
       const [{ text, isStatus }] = regular.length > 0 ? regular : times;
       const isCommon =
-        isStatus && regular.every((time) => time.text === text);
+        isStatus &&
+        times.length === all.length &&
+        regular.every((time) => time.text === text);
       if (isCommon) routeTimes.common.set(bit, text);
       for (const time of times) {
         if (isCommon && time.text === text) continue;
@@ -762,7 +831,7 @@
   /** Arrival times to append to the label of a stop, at most two. */
   function labelTimes({ route }, stop) {
     const times = routeTimes.byStop.get(stop) ?? [];
-    const served = routeStops[route].get(stop) & selectedRoute.directions;
+    const served = directionsAt(selectedRoute, stop);
     return times.map(({ bit, text, urgency }) => ({
       // At a stop for both directions, the times need an explanation.
       text:
@@ -783,7 +852,72 @@
     return [...common].map(([bit, text]) => `${toward(route, bit)}：${text}`);
   }
 
-  /** Show the name and the termini of the selected route. */
+  let variantList = { key: "", element: null }; // Of the selected route.
+
+  /**
+   * List the variants of the selected route in its directions as buttons, or
+   * return null if there is only one or if they are not loaded yet.
+   */
+  function createVariantList() {
+    const { route, directions, variant } = selectedRoute;
+    const shown = (variants.get(route) ?? [])
+      .map(({ label, ways }, index) => ({ label, ways, index }))
+      .filter(({ ways }) =>
+        ways.some((way, i) => way !== null && directions & DIRECTION_BITS[i]),
+      );
+    if (shown.length < 2) return null;
+    // Keeping the elements also keeps the focus and the scroll position.
+    const key = `${route},${directions}`;
+    if (variantList.key !== key) {
+      const element = document.createElement("ul");
+      element.className = "variants";
+      for (const { label, index } of shown) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.variant = index;
+        button.textContent = label;
+        const item = document.createElement("li");
+        item.append(button);
+        element.append(item);
+      }
+      variantList = { key, element };
+    }
+    for (const button of variantList.element.querySelectorAll("button")) {
+      button.ariaPressed = String(Number(button.dataset.variant) === variant);
+    }
+    return variantList.element;
+  }
+
+  let loadingVariants = null; // Promise.
+
+  /** Load the variants of all routes and list those of the selected one. */
+  function loadVariants() {
+    loadingVariants ??= window
+      .loadBusData("variants.js", "BUS_VARIANTS", version)
+      .then(
+        (loaded) => {
+          const toWay = (way) =>
+            way && { lines: way[0], skipped: new Set(way[1]) };
+          variants = new Map(
+            Object.entries(loaded.routes).map(([route, list]) => [
+              Number(route),
+              list.map(([label, ids, ...ways]) => ({
+                label,
+                ids: new Set(ids),
+                ways: ways.map(toWay),
+              })),
+            ]),
+          );
+          renderRouteBox();
+        },
+        (error) => {
+          console.warn(error);
+          loadingVariants = null; // Try again next time.
+        },
+      );
+  }
+
+  /** Show the name, the termini and the variants of the selected route. */
   function renderRouteBox() {
     if (selectedRoute === null) {
       routeBox.hidden = true;
@@ -791,12 +925,15 @@
       return;
     }
     const { route, directions } = selectedRoute;
+    if (variedRoutes.has(route)) loadVariants();
     const heading = document.createElement("h2");
     heading.append(createRoute("span", route));
     const ends = document.createElement("p");
     const [departure, destination] = termini[route];
-    // Some routes have no inbound buses at all.
-    const available = [...routeStops[route].values()].reduce((a, b) => a | b);
+    // Some routes or variants have no inbound buses at all.
+    const available = stopsOf(selectedRoute)
+      .map((stop) => directionsAt(selectedRoute, stop))
+      .reduce((a, b) => a | b, 0);
     const [outbound, inbound] = DIRECTION_BITS;
     ends.textContent = {
       [outbound]: `${departure} → ${destination}`,
@@ -809,8 +946,18 @@
       note.textContent = text;
       return note;
     });
-    routeBox.replaceChildren(heading, ends, ...notes);
+    const list = createVariantList();
+    const old = [...routeBox.children].filter((child) => child !== list);
+    if (list === null || list.parentElement !== routeBox) {
+      routeBox.replaceChildren(heading, ends, ...notes);
+      if (list !== null) routeBox.append(list);
+    } else {
+      // Moving the list would lose its focus and scroll position.
+      for (const child of old) child.remove();
+      list.before(heading, ends, ...notes);
+    }
     routeBox.hidden = false;
+    list?.classList.toggle("scrolls", list.scrollHeight > list.clientHeight);
     placeRouteBox();
   }
 
@@ -856,11 +1003,16 @@
     return line;
   }
 
-  /** Shape of a route in the given directions (see DIRECTION_BITS). */
-  function toShape({ route, directions = BOTH_DIRECTIONS }) {
-    const lines = DIRECTION_BITS.flatMap((bit, direction) =>
-      directions & bit ? shapes[route][direction] : [],
-    );
+  /** Shape of a selection (see selectedRoute). */
+  function toShape({ route, directions = BOTH_DIRECTIONS, variant = null }) {
+    const lines = DIRECTION_BITS.flatMap((bit, direction) => {
+      if (!(directions & bit)) return [];
+      if (variant === null) return shapes[route][direction];
+      const way = variants.get(route)[variant].ways[direction];
+      if (way === null) return [];
+      // In some directions, all variants go the same way.
+      return way.lines || shapes[route][direction];
+    });
     return {
       type: "Feature",
       properties: { color: LINE_COLORS[routeClass(route)] },
@@ -1113,7 +1265,7 @@
 
   /** Replace the selection: a stop, a route, or a route at a stop. */
   function select({ stop = null, route = null }) {
-    selectedRoute = route;
+    selectedRoute = route === null ? null : { ...route, variant: null };
     if (stop !== pinned) {
       pinned = stop;
       draggedTo.delete(pinnedBox);
@@ -1127,6 +1279,15 @@
       }
     }
     updatePressed();
+    updateRouteTimes();
+    renderRouteBox();
+    drawSelection();
+  }
+
+  /** Show a single variant of the selected route, or all of them again. */
+  function toggleVariant(variant) {
+    const isShown = selectedRoute.variant === variant;
+    selectedRoute = { ...selectedRoute, variant: isShown ? null : variant };
     updateRouteTimes();
     renderRouteBox();
     drawSelection();
@@ -1162,6 +1323,7 @@
       }
     } else if (live.isOn) {
       updateArrivals();
+      placePinned(); // The size of the box may have changed.
     }
     if (selectedRoute !== null) {
       updateRouteTimes();
@@ -1411,6 +1573,10 @@
       select({ stop: pinned, route });
       show({ route });
     }
+  });
+  routeBox.addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (button) toggleVariant(Number(button.dataset.variant));
   });
   map.getCanvasContainer().addEventListener("mouseleave", () => {
     cancelAnimationFrame(frame);

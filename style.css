@@ -315,6 +315,46 @@ h1 {
   font-weight: 700;
 }
 
+/* Different ways that the buses of the selected route take. */
+.variants {
+  max-height: min(224px, 34vh);
+  margin: 8px -7px 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+/* Phones need the space for the map. */
+@media (max-width: 600px) {
+  .variants {
+    max-height: 154px;
+  }
+}
+
+.variants button {
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: #7a4a00;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.25;
+  text-align: left;
+  cursor: pointer;
+}
+
+.variants button:hover {
+  background: #f1ece2;
+}
+
+.variants button[aria-pressed="true"] {
+  background: #7a4a00;
+  color: #fff;
+}
+
 /* The next buses in live mode, one per row. */
 .arrivals {
   position: relative; /* app.js measures the rows from here. */
@@ -323,6 +363,9 @@ h1 {
 .arrivals.scrolls {
   margin-right: -8px;
   padding-right: 8px;
+}
+
+.scrolls {
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -339,16 +382,38 @@ h1 {
   display: flex;
   gap: 8px;
   align-items: center;
-  height: 32px;
+  min-height: 32px;
   padding: 0 3px; /* Room for the outline of the buttons. */
 }
 
-.arrivals .toward {
+/* Where the bus goes and which way it takes, if that is not clear. */
+.arrivals .details {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   color: #4a5670;
   font-size: 13px;
+  line-height: 1.15;
+}
+
+.arrivals .details span:not(.variant) {
   overflow: hidden; /* Very long names of termini. */
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Which buses of the route it is about. */
+#pinned .variant {
+  color: #7a4a00;
+  font-size: 12px;
+  line-height: 1.15;
+}
+
+#pinned .partial {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  margin-right: 5px;
 }
 
 /* Wide enough for all texts, so that the box keeps its size. */

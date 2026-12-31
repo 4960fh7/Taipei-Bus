@@ -7,11 +7,13 @@ Usage (from any directory, standard library only)::
 The source files are described in the Data.Taipei API document. They are far
 too large for a web page, which reads the compact files generated here instead.
 Only the arrival times (``live.js``) come straight from the source. They refer
-to stops by ID; ``data/stop-ids.js`` tells which ID belongs to which stop.
+to stops by ID; ``data/stop-ids.js`` tells which ID belongs to which stop, and
+which stops the variants of a route have, as the buses only name their variant.
 
 Let S be the number of stops, P the number of path details and R the number
 of routes. Merging the stops takes O(S log S + P + R log R) time and
-O(S + P + R) space; the cost of the route shapes is given in ``simplify``.
+O(S + P + R) space; the cost of the route shapes is given in ``simplify`` and
+in ``variants.py``, which handles the routes with several variants.
 """
 
 from __future__ import annotations
@@ -27,6 +29,14 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from variant_labels import (
+    MIN_STOPS,
+    describe_service,
+    label_variants,
+    list_variants,
+)
+from variants import merge_variants
 
 BASE_URL = "https://tcgbusfs.blob.core.windows.net"
 # "blobbus" (listed in the document) only holds routes managed by Taipei City.
@@ -158,39 +168,313 @@ def parse_wkt(wkt: str) -> list[list[Point]]:
     return lines
 
 
-def build_shapes(tables: Tables, routes: list[str]) -> list[list[list[str]]]:
-    """Return ``[outbound lines, inbound lines]`` for every route."""
+def find_variants(
+    tables: Tables, container: str
+) -> dict[tuple[int, int], dict[int, list[Record]]]:
+    """Return the stops of all variants, by route ID and direction."""
+    stops = {stop["Id"]: stop for stop in tables[container, "Stop"]}
+    variants: dict[tuple[int, int], dict[int, list[Record]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    details = sorted(
+        tables[container, "PathDetail"], key=lambda d: d["sequenceNo"]
+    )
+    for detail in details:
+        stop = stops.get(detail["stopId"])
+        if stop is not None:
+            key = stop["routeId"], int(stop["goBack"])
+            variants[key][detail["pathAttributeId"]].append(stop)
+    return variants
+
+
+def merge_shapes(
+    shapes: dict[int, list[list[Point]]],
+    variants: dict[int, list[Record]],
+    locations: dict[int, Record],
+) -> tuple[list[list[Point]], dict[int, list[list[Point]]]]:
+    """Return the lines of a route in one direction, and those by variant.
+
+    The second result is empty if all buses take the same way.
+
+    ``shapes`` holds the main shape under -1 and those of single variants under
+    their IDs, ``variants`` the stops of every variant.
+    """
+    main = shapes.get(-1, [])
+    stops = {
+        stop["Id"]: stop
+        for variant in variants.values()
+        for stop in variant
+        if stop["stopLocationId"] in locations
+    }
+    orders = {
+        variant: [stop["Id"] for stop in served if stop["Id"] in stops]
+        for variant, served in variants.items()
+    }
+    orders = {variant: order for variant, order in orders.items() if order}
+    if len(set(map(tuple, orders.values()))) < 2:
+        return main, {}
+
+    def to_metres(point: Point) -> Point:
+        return point[0] * METRES_PER_LON, point[1] * METRES_PER_LAT
+
+    positions = {}
+    for stop_id, stop in stops.items():
+        location = locations[stop["stopLocationId"]]
+        positions[stop_id] = to_metres(
+            (float(location["lon"]), float(location["lat"]))
+        )
+    flat = {
+        variant: [list(map(to_metres, line)) for line in lines]
+        for variant, lines in shapes.items()
+    }
+    merged, single = merge_variants(
+        main=flat.pop(-1, []),
+        own_shapes=flat,
+        all_stops=sorted(stops, key=lambda i: (stops[i]["seqNo"], i)),
+        variants=orders,
+        positions=positions,
+    )
+
+    def to_degrees(lines: list[list[Point]]) -> list[list[Point]]:
+        return [
+            [(x / METRES_PER_LON, y / METRES_PER_LAT) for x, y in line]
+            for line in lines
+        ]
+
+    return to_degrees(merged) or main, {
+        variant: to_degrees(lines) for variant, lines in single.items()
+    }
+
+
+def compress(lines: list[list[Point]]) -> list[str]:
+    """Simplify and encode the lines of a shape."""
+    return [encode(simplify(line, SHAPE_TOLERANCE)) for line in lines]
+
+
+def build_shapes(
+    tables: Tables, routes: list[str]
+) -> tuple[list[list[list[str]]], dict[tuple[int, int], list[str]]]:
+    """Return ``[outbound lines, inbound lines]`` for every route.
+
+    The second result holds the lines of single variants, by variant ID and
+    direction, where they differ.
+    """
+    single: dict[tuple[int, int], list[str]] = {}
     shapes: dict[str, list[list[str]]] = {}
     for container in CONTAINERS:
         names = {
             route["Id"]: route["nameZh"].strip()
             for route in tables[container, "Route"]
         }
+        locations = {
+            location["id"]: location
+            for location in tables[container, "StopLocation"]
+        }
+        variants = find_variants(tables, container)
+        # Route ID and direction -> variant, or -1 for the main shape -> lines.
+        sources: dict[tuple[int, int], dict[int, list[list[Point]]]] = (
+            defaultdict(lambda: defaultdict(list))
+        )
         for shape in tables[container, "BusShape"]:
-            name = names.get(shape["RouteID"])
             direction = int(shape["GoBack"])
-            # Branches rarely have a shape, so only main routes (-1) are used.
-            if name is None or shape["SubRouteID"] != -1 or direction > 1:
-                continue
-            shapes.setdefault(name, [[], []])[direction] += [
-                encode(simplify(line, SHAPE_TOLERANCE))
-                for line in parse_wkt(shape["wkt"])
-            ]
+            if shape["RouteID"] in names and direction <= 1:
+                key = shape["RouteID"], direction
+                sources[key][shape["SubRouteID"]] += parse_wkt(shape["wkt"])
+        for key, lines in sources.items():
+            route, direction = key
+            merged, by_variant = merge_shapes(
+                lines, variants.get(key, {}), locations
+            )
+            shapes.setdefault(names[route], [[], []])[direction] += compress(
+                merged
+            )
+            for variant, part in by_variant.items():
+                single[variant, direction] = compress(part)
     # On-demand services ("246預") have no shape of their own; their stops lie
     # along the regular route, whose shape is used instead.
+    shapes = {route: lines for route, lines in shapes.items() if any(lines)}
     return [
         shapes.get(route) or shapes.get(route.removesuffix("預")) or [[], []]
         for route in routes
-    ]
+    ], single
+
+
+def build_variants(tables: Tables) -> list[list[Any]]:
+    """Describe the routes with variants that have different stops.
+
+    There is one entry per route and direction: the IDs of all stops in the
+    order of travel, the labels, and for every variant ID the index of its
+    label followed by the positions of the stops that it leaves out.
+    """
+    entries = []
+    for container in CONTAINERS:
+        routes = {
+            route["Id"]: route["nameZh"].strip()
+            for route in tables[container, "Route"]
+        }
+        names = {
+            route["pathAttributeId"]: route["pathAttributeName"].strip()
+            for route in tables[container, "Route"]
+        }
+        for key, variants in sorted(find_variants(tables, container).items()):
+            route, direction = key
+            groups: dict[tuple[int, ...], dict[int, str]] = defaultdict(dict)
+            numbers: dict[int, int] = {}  # Stop ID -> sequence number.
+            for variant, served in sorted(variants.items()):
+                if variant in names:
+                    ids = tuple(stop["Id"] for stop in served)
+                    groups[ids][variant] = names[variant]
+                    numbers |= {stop["Id"]: stop["seqNo"] for stop in served}
+            if route not in routes or direction > 1 or len(groups) < 2:
+                continue
+            labels = label_variants(
+                routes[route], direction, list(groups.values())
+            )
+            texts = sorted(set(labels.values()))
+            order = sorted(numbers, key=lambda i: (numbers[i], i))
+            entries.append(
+                [
+                    order,
+                    texts,
+                    {
+                        variant: [
+                            texts.index(labels[variant]),
+                            *(i for i, s in enumerate(order) if s not in ids),
+                        ]
+                        for ids, group in groups.items()
+                        for variant in group
+                    },
+                ]
+            )
+    return entries
+
+
+def build_variant_lists(
+    tables: Tables,
+    data: dict[str, Any],
+    stop_ids: list[int | list[int]],
+    variants: list[list[Any]],
+    shapes: dict[tuple[int, int], list[str]],
+) -> dict[int, list[list[Any]]]:
+    """List the variants of the routes for which there are several.
+
+    The result maps the index of a route to its variants: label, IDs in the
+    source, and one entry for each direction. The entry is None if there are no
+    buses, or else the lines of the shape, or 0 for the shape of the route, and
+    the indices of the points at which other buses of the route stop.
+    """
+    # Route index and direction -> point index -> stop IDs.
+    points: dict[tuple[int, int], dict[int, set[int]]] = defaultdict(
+        lambda: defaultdict(set)
+    )
+    remaining = iter(stop_ids)
+    for point, (_, _, stations) in enumerate(data["stops"]):
+        for code in (code for station in stations for code in station[2]):
+            for direction in (0, 1):
+                if code >> direction & 1:
+                    ids = next(remaining)
+                    points[code // 4, direction][point].update(
+                        ids if isinstance(ids, list) else [ids]
+                    )
+    labels: dict[tuple[int, int], str] = {}  # By variant and first stop ID.
+    for order, texts, codes in variants:
+        for variant, (text, *_) in codes.items():
+            labels[variant, order[0]] = texts[text]
+    first_ids = {
+        stop_id: order[0] for order, _, _ in variants for stop_id in order
+    }
+
+    index = {route: i for i, route in enumerate(data["routes"])}
+    result: dict[int, list[list[Any]]] = {}
+    for container in CONTAINERS:
+        names: dict[int, dict[int, str]] = defaultdict(dict)
+        titles = {}
+        for route in tables[container, "Route"]:
+            titles[route["Id"]] = route["nameZh"].strip()
+            names[route["Id"]][route["pathAttributeId"]] = route[
+                "pathAttributeName"
+            ].strip()
+        stops: dict[int, dict[int, dict[int, tuple[int, ...]]]] = defaultdict(
+            lambda: defaultdict(dict)
+        )
+        found = find_variants(tables, container)
+        for (route_id, direction), served in found.items():
+            for variant, records in served.items():
+                if direction <= 1 and variant in names[route_id]:
+                    stops[route_id][variant][direction] = tuple(
+                        stop["Id"] for stop in records
+                    )
+        for route_id, served in sorted(stops.items()):
+            route = index.get(titles.get(route_id, ""))
+            by_direction: dict[int, dict[int, str]] = defaultdict(dict)
+            for variant, ways in served.items():
+                for direction, ids in ways.items():
+                    label = labels.get((variant, first_ids.get(ids[0], -1)))
+                    if label is not None:
+                        by_direction[direction][variant] = label
+            if route is None or not by_direction:
+                continue
+            for item in list_variants(
+                titles[route_id],
+                {variant: names[route_id][variant] for variant in served},
+                served,
+                by_direction,
+            ):
+                entries: list[Any] = [None, None]
+                for direction, ids in item.stops.items():
+                    lines = next(
+                        (
+                            shapes[variant, direction]
+                            for variant in item.ids
+                            if served[variant].get(direction) == ids
+                            and shapes.get((variant, direction))
+                        ),
+                        0,
+                    )
+                    skipped = [
+                        point
+                        for point, here in points[route, direction].items()
+                        if here.isdisjoint(ids)
+                    ]
+                    entries[direction] = [lines, skipped]
+                result.setdefault(route, []).append(
+                    [item.label, item.ids, *entries]
+                )
+    return result
+
+
+def note_partial_service(
+    ids: list[int],
+    places: dict[int, tuple[int, int]],
+    variants: list[list[Any]],
+) -> str:
+    """Name the variants that serve a stop, or return "" if all do.
+
+    ``ids`` are the IDs of the stop for one route and direction, ``places``
+    maps stop IDs to an entry of ``variants`` and a position in it.
+    """
+    found = [places[i] for i in ids if i in places]
+    if len(found) < len(ids) or len({entry for entry, _ in found}) != 1:
+        return ""  # The route has no variants here.
+    order, texts, codes = variants[found[0][0]]
+    served, others = set(), set()
+    for text, *skipped in codes.values():
+        if any(position not in skipped for _, position in found):
+            served.add(texts[text])
+        # Shorter variants do not turn all other stops into special ones.
+        elif len(order) - len(skipped) >= MIN_STOPS:
+            others.add(texts[text])
+    return describe_service(served, others - served)
 
 
 def build_stops(
-    tables: Tables,
+    tables: Tables, variants: list[list[Any]]
 ) -> tuple[dict[str, Any], list[int | list[int]]]:
     """Merge both cities into the route names and the map points.
 
-    The second result holds the source IDs of the stops, in the order of the
-    points, their stations, the routes there and the directions of each route.
+    ``variants`` is the result of ``build_variants``. The second result holds
+    the source IDs of the stops, in the order of the points, their stations,
+    the routes there and the directions of each route.
     """
     locations: dict[int, Record] = {}
     route_names: dict[int, str] = {}
@@ -254,6 +538,24 @@ def build_stops(
         key=natural_key,
     )
     index = {route: i for i, route in enumerate(routes)}
+    places = {
+        stop_id: (entry, position)
+        for entry, (order, _, _) in enumerate(variants)
+        for position, stop_id in enumerate(order)
+    }
+    # Stops without buses of all variants: station -> [route and direction,
+    # note, ...]. Every text is only stored once.
+    notes: dict[str, int] = {}
+    partial: dict[tuple[Point, str], list[int]] = defaultdict(list)
+    for position, names in sorted(points.items()):
+        for name, station in sorted(names.items()):
+            for (route, direction), ids in sorted(station.stop_ids.items()):
+                note = note_partial_service(ids, places, variants)
+                if note:
+                    partial[position, name] += [
+                        4 * index[route] + (1 << direction),
+                        notes.setdefault(note, len(notes)),
+                    ]
     stop_ids = [
         ids[0] if len(ids) == 1 else sorted(ids)
         for _, names in sorted(points.items())
@@ -269,8 +571,12 @@ def build_stops(
         "termini": [termini[route] for route in routes],
         # Indices of the commuter routes in "routes".
         "commuter": [i for i, r in enumerate(routes) if r in commuter_routes],
+        # Which variants of a route stop at a place, if not all do.
+        "notes": list(notes),
         # Each point is [lon, lat, [station, ...]] and each station is
-        # [name, "E" or "N,W", [4 * route index + direction bits, ...]].
+        # [name, "E" or "N,W", [4 * route index + direction bits, ...]], in
+        # some cases followed by [4 * route index + direction bit, index in
+        # "notes", ...].
         "stops": [
             [
                 lon,
@@ -283,6 +589,7 @@ def build_stops(
                             4 * index[route] + directions
                             for route, directions in station.routes.items()
                         ),
+                        *filter(None, [partial.get(((lon, lat), name))]),
                     ]
                     for name, station in sorted(names.items())
                 ],
@@ -290,9 +597,6 @@ def build_stops(
             for (lon, lat), names in sorted(points.items())
         ],
     }
-    # The page loads the IDs later and has to get the matching file.
-    digest = hashlib.sha256(json.dumps([data, stop_ids]).encode())
-    data["version"] = digest.hexdigest()[:12]
     return data, stop_ids
 
 
@@ -307,8 +611,16 @@ def write_script(path: Path, variable: str, data: Any) -> None:
 def main() -> None:
     """Build the data files and print a short summary."""
     tables = fetch_all()
-    data, stop_ids = build_stops(tables)
-    shapes = build_shapes(tables, data["routes"])
+    variants = build_variants(tables)
+    data, stop_ids = build_stops(tables, variants)
+    shapes, single_shapes = build_shapes(tables, data["routes"])
+    lists = build_variant_lists(
+        tables, data, stop_ids, variants, single_shapes
+    )
+    data["varied"] = sorted(lists)  # Indices of the routes with variants.
+    # The page loads some files later and has to get the matching ones.
+    content = json.dumps([data, stop_ids, variants, lists])
+    data["version"] = hashlib.sha256(content.encode()).hexdigest()[:12]
     missing = [
         route for route, lines in zip(data["routes"], shapes) if not any(lines)
     ]
@@ -323,7 +635,16 @@ def main() -> None:
     write_script(
         DATA_DIR / "stop-ids.js",
         "BUS_STOP_IDS",
-        {"version": data["version"], "ids": stop_ids},
+        {
+            "version": data["version"],
+            "ids": stop_ids,
+            "variants": variants,
+        },
+    )
+    write_script(
+        DATA_DIR / "variants.js",
+        "BUS_VARIANTS",
+        {"version": data["version"], "routes": lists},
     )
 
 
