@@ -1,0 +1,323 @@
+/* Page with the line diagrams of all routes. */
+
+#diagrams {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  background: #f4f6fa;
+}
+
+#diagrams:focus {
+  outline: 0;
+}
+
+#diagrams > footer {
+  padding: 8px 20px 20px;
+  color: #5b667d;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+#diagrams > footer a {
+  color: inherit;
+}
+
+/* Tells which stop has been searched for. */
+#filter {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin: 0;
+  padding: 8px 20px;
+  background: #fff3e2;
+  box-shadow: 0 1px 3px rgb(23 35 59 / 20%);
+  font-size: 15px;
+}
+
+#filter[hidden] {
+  display: none;
+}
+
+#filter button {
+  flex: none;
+  padding: 4px 12px;
+  border: 1.5px solid #b4540a;
+  border-radius: 14px;
+  background: none;
+  color: #8f4005;
+  font: 700 13px var(--font);
+  cursor: pointer;
+}
+
+.diagram {
+  margin: 14px 20px;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(23 35 59 / 16%);
+}
+
+.diagram[hidden] {
+  display: none;
+}
+
+.diagram.chosen {
+  animation: choose 2s ease-out;
+}
+
+@keyframes choose {
+  from {
+    box-shadow: 0 0 0 4px #ff7a00;
+  }
+}
+
+.diagram > header {
+  display: block;
+  padding: 14px 18px 0;
+  background: none;
+  color: inherit;
+}
+
+.diagram h2 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 400;
+}
+
+/* A line for each route, if they run between different places. */
+.diagram h2.several {
+  display: grid;
+  grid-template-columns: fit-content(55%) 1fr;
+}
+
+.diagram h2.several .route {
+  justify-self: start;
+}
+
+.diagram h2 .route {
+  padding: 3px 10px;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.diagram h2 button {
+  border: 0;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.diagram h2 button:hover {
+  outline: 2px solid #9db0d3;
+}
+
+.diagram h2 button:focus-visible,
+.diagram h2 button[aria-pressed="true"] {
+  outline: 2.5px solid #ff7a00;
+  outline-offset: 1px;
+}
+
+/* Buttons that show a single route or variant. */
+.services {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.services button {
+  min-height: 28px;
+  padding: 3px 10px;
+  border: 1px solid #c3cad8;
+  border-radius: 14px;
+  background: #fff;
+  color: var(--ink);
+  font: 13px/1.3 var(--font);
+  text-align: left;
+  cursor: pointer;
+}
+
+.services button:hover {
+  background: #eef2f9;
+}
+
+.services button:focus-visible {
+  outline: 2.5px solid #ff7a00;
+}
+
+.services button[aria-pressed="true"] {
+  border-color: var(--brand);
+  background: var(--brand);
+  color: #fff;
+}
+
+.scroller {
+  overflow: auto hidden;
+  scrollbar-width: thin;
+}
+
+.scroller:focus-visible {
+  outline: 2.5px solid #ff7a00;
+}
+
+/* Everything on it has an absolute position, see diagram.js. */
+.drawing {
+  position: relative;
+  margin: 0 4px 6px;
+}
+
+.drawing svg {
+  position: absolute;
+  inset: 0;
+}
+
+.drawing .line {
+  fill: none;
+  stroke-width: 5;
+  stroke-linejoin: round;
+}
+
+/* No gaps between the parts of a line where there is no stop. */
+.drawing .line:not([stroke-dasharray]) {
+  stroke-linecap: round;
+}
+
+.drawing .arrow {
+  fill: none;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.drawing .stop {
+  fill: var(--ink);
+  stroke: #fff;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.drawing .found {
+  fill: #ff7a00;
+}
+
+.drawing .bracket {
+  fill: none;
+  stroke: #8993a8;
+  stroke-width: 1.5;
+}
+
+.drawing .faded {
+  opacity: 0.18;
+}
+
+.drawing div {
+  position: absolute;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.drawing .digits {
+  text-combine-upright: all;
+}
+
+.drawing .name {
+  font-size: 14px;
+  /* Lines of other branches may pass behind. */
+  text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 3px #fff;
+}
+
+.drawing .name > span,
+.drawing .name > span > span {
+  display: block;
+}
+
+/* Expressways between two stops. */
+.drawing .name.virtual {
+  color: #6b7488;
+}
+
+.drawing .marked {
+  color: #b4540a;
+  font-weight: 700;
+}
+
+.drawing .road {
+  color: #4b566d;
+  font-size: 12px;
+}
+
+.drawing .tag {
+  padding: 0 5px;
+  border: 1.5px solid;
+  border-radius: 9px;
+  background: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 15px;
+  transform: translate(-50%, -50%);
+}
+
+.drawing .times {
+  display: flex;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  line-height: 13px;
+}
+
+/* From left to right, with vertical names. */
+.horizontal .name {
+  transform: translateX(-50%);
+  writing-mode: vertical-rl;
+}
+
+.horizontal .road {
+  transform: translate(-50%, -100%);
+}
+
+.horizontal .times {
+  flex-direction: column;
+  align-items: center;
+  transform: translateX(-50%);
+}
+
+/* From top to bottom, on phones. */
+.vertical .name {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 10px;
+  align-items: center;
+  transform: translateY(-50%);
+}
+
+.vertical .road {
+  transform: translate(-100%, -50%);
+  writing-mode: vertical-rl;
+}
+
+.vertical .times {
+  position: static;
+  gap: 8px;
+}
+
+@media (max-width: 767px) {
+  .diagram {
+    margin: 10px 8px;
+  }
+
+  .diagram > header {
+    padding: 12px 12px 0;
+  }
+
+  #filter {
+    padding: 8px 12px;
+  }
+}

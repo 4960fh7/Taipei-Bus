@@ -1,9 +1,16 @@
 (async () => {
   "use strict";
 
-  const { routes, termini, commuter, notes, version } = window.BUS_DATA;
+  const { routes, termini, notes, version } = window.BUS_DATA;
+  const {
+    LINE_COLORS,
+    routeClass,
+    createRoute,
+    createRouteList,
+    createOptions,
+    renderOption,
+  } = window.busPage;
   const shapes = window.BUS_SHAPES;
-  const commuterRoutes = new Set(commuter); // Based on official categories.
 
   // Bits telling in which directions a route serves a stop.
   const DIRECTION_BITS = [1, 2]; // Outbound, inbound.
@@ -89,54 +96,9 @@
   // Radius of the dots by zoom level.
   const DOT_SIZES = [[9, 1.1], [11, 1.9], [13, 3.4], [15, 5.5], [18, 9]];
   const ROUTE_DOT_EXTRA = 1.8; // The stops of a selected route are larger.
-  // CSS class by route name, for routes that are not commuter buses.
-  const CATEGORIES = [
-    [/幹線/, "trunk"],
-    [/^市民小巴|^小\d/, "local"], // Citizen minibuses and mountain routes.
-    [/^F\d|^幸福巴士/, "new-bus"],
-    [/^紅/, "red"],
-    [/^藍/, "blue"],
-    [/^綠/, "green"],
-    [/^棕/, "brown"],
-    [/^橘/, "orange"],
-    [/^黃/, "yellow"],
-  ];
-
-  // Lines need more contrast than the labels in the boxes.
-  const LINE_COLORS = {
-    "": "#8b9099",
-    trunk: "#111",
-    local: "#6abf4b",
-    commuter: "#ee6fa4",
-    "new-bus": "#3fb0ea",
-    red: "#c8102e",
-    blue: "#0066b3",
-    green: "#00754a",
-    brown: "#8f5f1f",
-    orange: "#f7a823",
-    yellow: "#e6b800",
-  };
-  // Arrival times: status codes of the source, and colours by urgency.
-  const NO_BUS = {
-    "-1": "未發車",
-    "-2": "交管不停靠",
-    "-3": "末班車已過",
-    "-4": "今日未營運",
-  };
+  // Arrival times: a status code of the source, and colours by urgency.
   const NOT_STOPPING = -2;
-  const SOON = 180; // Seconds.
   const TIME_COLORS = { soon: "#c8102e", later: "#0b5cad", none: "#66718a" };
-  const BEARINGS = {
-    N: "往北",
-    NE: "往東北",
-    E: "往東",
-    SE: "往東南",
-    S: "往南",
-    SW: "往西南",
-    W: "往西",
-    NW: "往西北",
-  };
-
   // Phones use the fonts of this style sheet; other screens load none.
   const phoneFonts = window.matchMedia(
     document.getElementById("phone-fonts").media,
@@ -499,27 +461,6 @@
     return nearest;
   }
 
-  function routeClass(index) {
-    if (commuterRoutes.has(index)) return "commuter";
-    return (
-      CATEGORIES.find(([pattern]) => pattern.test(routes[index]))?.[1] ?? ""
-    );
-  }
-
-  function createRoute(tag, index) {
-    const element = document.createElement(tag);
-    element.textContent = routes[index];
-    element.className = `route ${routeClass(index)}`;
-    return element;
-  }
-
-  function createRouteList(served) {
-    const list = document.createElement("ul");
-    list.className = "routes";
-    list.append(...served.map(({ route }) => createRoute("li", route)));
-    return list;
-  }
-
   /** Text on the buses that stop at a place, in all directions served. */
   function describeBuses({ route, directions, notes: [outbound, inbound] }) {
     if (directions !== BOTH_DIRECTIONS) return outbound || inbound;
@@ -564,24 +505,8 @@
     return `往${bit === DIRECTION_BITS[0] ? destination : departure}`;
   }
 
-  /** Text and urgency of an arrival, see getArrival in live.js. */
   function describeArrival(seconds) {
-    if (seconds === null) {
-      const text = live.state === "loading" ? "⋯" : "無資料";
-      return { text, urgency: "none", isStatus: true };
-    }
-    if (seconds < 0) {
-      const text = NO_BUS[seconds] ?? "無資料";
-      return { text, urgency: "none", isStatus: true };
-    }
-    const urgency = seconds < SOON ? "soon" : "later";
-    const minutes = Math.floor(seconds / 60);
-    const hours = Math.floor(minutes / 60);
-    let text = `${minutes} 分`;
-    if (seconds === 0) text = "進站中";
-    else if (minutes === 0) text = "即將進站";
-    else if (hours > 0) text = `${hours} 小時 ${minutes % 60} 分`;
-    return { text, urgency, isStatus: false };
+    return window.busPage.describeArrival(seconds, live.state);
   }
 
   let timeCells = []; // Elements for the arrivals and their stop IDs.
@@ -1717,46 +1642,12 @@
     setHovered(null);
   });
 
-  // Numbers sort by value and Chinese by Zhuyin, where supported.
-  const { compare } = new Intl.Collator("zh-Hant-TW-u-co-zhuyin", {
-    numeric: true,
-  });
-  const byLabel = (a, b) => compare(a.label, b.label);
-
-  const routeOptions = routes
-    .map((name, index) => ({
-      type: "route",
-      name,
-      label: name,
-      route: { route: index, directions: BOTH_DIRECTIONS },
-    }))
-    .sort(byLabel);
-  const stopOptions = stops
-    .flatMap(({ stations }, stop) =>
-      stations.map(({ name, bearings, served }) => {
-        const direction = bearings.map((code) => BEARINGS[code]).join("、");
-        const label = direction ? `${name}（${direction}）` : name;
-        return { type: "stop", name, label, stop, served };
-      }),
-    )
-    .sort(byLabel);
-
   let revealTimer = 0;
   window.createSearch({
     input: document.querySelector("#search input"),
     list: suggestions,
-    options: [...routeOptions, ...stopOptions],
-    render(option) {
-      if (option.type === "route") {
-        return createRoute("span", option.route.route);
-      }
-      const content = document.createDocumentFragment();
-      const label = document.createElement("strong");
-      label.textContent = option.label;
-      // More routes would not fit on the line anyway.
-      content.append(label, createRouteList(option.served.slice(0, 12)));
-      return content;
-    },
+    options: createOptions(stops, BOTH_DIRECTIONS),
+    render: renderOption,
     onPreview(option) {
       clearTimeout(revealTimer);
       if (option === null) {

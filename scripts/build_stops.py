@@ -10,6 +10,10 @@ Only the arrival times (``live.js``) come straight from the source. They refer
 to stops by ID; ``data/stop-ids.js`` tells which ID belongs to which stop, and
 which stops the variants of a route have, as the buses only name their variant.
 Fares and timetables are summed up in ``data/info.js``, see ``route_info.py``.
+The page with the line diagrams reads ``data/diagrams.js``, and the stop IDs in
+``data/diagram-ids.js`` for the arrival times, see ``diagrams.py``. The names
+of the roads come from OpenStreetMap, see ``road_names.py`` and
+``expressways.py``.
 
 Let S be the number of stops, P the number of path details and R the number
 of routes. Merging the stops takes O(S log S + P + R log R) time and
@@ -26,11 +30,21 @@ import math
 import re
 import urllib.request
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from diagrams import (
+    Diagram,
+    Service,
+    Stop,
+    build_diagram,
+    describe_diagram,
+    group_services,
+)
+from expressways import ExpresswayMap
+from road_names import RoadMap, Way, fetch_roads, read_address
 from route_info import describe_route, read_schedules
 from variant_labels import (
     MIN_STOPS,
@@ -73,6 +87,8 @@ METRES_PER_LAT = 110_800
 
 # Guards against overwriting good data with a truncated download.
 MIN_EXPECTED_STOPS = 8000
+
+expressway_map: ExpresswayMap  # In the processes that build the diagrams.
 
 Record = dict[str, Any]
 Tables = dict[tuple[str, str], list[Record]]
@@ -167,6 +183,30 @@ def encode(line: list[Point]) -> str:
     return "".join(chars)
 
 
+def decode(text: str) -> list[Point]:
+    """Decode the result of ``encode``."""
+    values = []
+    value = shift = 0
+    for char in text:
+        chunk = ord(char) - 63
+        value |= (chunk & 0x1F) << shift
+        shift += 5
+        if chunk < 0x20:
+            values.append(~(value >> 1) if value & 1 else value >> 1)
+            value = shift = 0
+    line = []
+    lat = lon = 0
+    for north, east in zip(values[::2], values[1::2]):
+        lat, lon = lat + north, lon + east
+        line.append((lon / 10**PRECISION, lat / 10**PRECISION))
+    return line
+
+
+def to_metres(point: Point) -> Point:
+    """Project a position to a plane, which is accurate enough here."""
+    return point[0] * METRES_PER_LON, point[1] * METRES_PER_LAT
+
+
 def parse_wkt(wkt: str) -> list[list[Point]]:
     """Read the lines of a WKT LINESTRING or MULTILINESTRING."""
     lines = []
@@ -223,9 +263,6 @@ def merge_shapes(
     orders = {variant: order for variant, order in orders.items() if order}
     if len(set(map(tuple, orders.values()))) < 2:
         return main, {}
-
-    def to_metres(point: Point) -> Point:
-        return point[0] * METRES_PER_LON, point[1] * METRES_PER_LAT
 
     positions = {}
     for stop_id, stop in stops.items():
@@ -494,6 +531,113 @@ def build_route_info(
     return result
 
 
+def collect_services(
+    tables: Tables,
+    routes: list[str],
+    lists: dict[int, list[list[Any]]],
+    shapes: list[list[list[str]]],
+) -> list[Service]:
+    """Return the stops and shapes of all routes and of their variants.
+
+    ``lists`` is the result of ``build_variant_lists``.
+    """
+    index = {route: i for i, route in enumerate(routes)}
+    services = []
+    for container in CONTAINERS:
+        locations = {
+            location["id"]: to_metres(
+                (float(location["lon"]), float(location["lat"]))
+            )
+            for location in tables[container, "StopLocation"]
+        }
+        names = {
+            route["Id"]: route["nameZh"].strip()
+            for route in tables[container, "Route"]
+        }
+        served: dict[int, dict[int, dict[int, list[Stop]]]] = defaultdict(
+            lambda: defaultdict(dict)
+        )
+        for (route_id, direction), found in find_variants(
+            tables, container
+        ).items():
+            route = index.get(names.get(route_id, ""))
+            if route is None or direction > 1:
+                continue
+            for variant, records in found.items():
+                served[route][variant][direction] = [
+                    Stop(
+                        record["Id"],
+                        record["nameZh"].strip(),
+                        locations[record["stopLocationId"]],
+                        read_address(record["address"] or ""),
+                    )
+                    for record in records
+                    if record["stopLocationId"] in locations
+                    and not NOT_SERVED.search(record["nameZh"])
+                ]
+        for route, variants in sorted(served.items()):
+            known = lists.get(route) or [["", sorted(variants), [0], [0]]]
+            for number, (label, ids, *ways) in enumerate(known):
+                service = Service(
+                    route, label, number if route in lists else None, {}
+                )
+                for direction, way in enumerate(ways):
+                    # Some of these variants only have the end of a trip.
+                    stops = max(
+                        (variants[i].get(direction, []) for i in ids),
+                        key=len,
+                    )
+                    if way is None or len(stops) < 2:
+                        continue
+                    lines = way[0] or shapes[route][direction]
+                    service.ways[direction] = (
+                        stops,
+                        [list(map(to_metres, decode(line))) for line in lines],
+                    )
+                if service.ways:
+                    services.append(service)
+    return services
+
+
+def start_worker(roads: list[Way]) -> None:
+    """Prepare a process for ``merge_services``."""
+    global expressway_map
+    expressway_map = ExpresswayMap(roads, METRES_PER_LON, METRES_PER_LAT)
+
+
+def merge_services(services: list[Service]) -> Diagram:
+    """Build a diagram in one of several processes."""
+    return build_diagram(services, expressway_map)
+
+
+def build_diagrams(
+    tables: Tables,
+    routes: list[str],
+    lists: dict[int, list[list[Any]]],
+    shapes: list[list[list[str]]],
+    roads: list[Way],
+) -> tuple[list[list[Any]], list[list[list[list[int]]]]]:
+    """Return the line diagrams and their stop IDs (see ``diagrams``)."""
+    groups = group_services(
+        routes, collect_services(tables, routes, lists, shapes)
+    )
+    with ProcessPoolExecutor(
+        initializer=start_worker, initargs=(roads,)
+    ) as executor:
+        diagrams = list(
+            executor.map(
+                merge_services, [group for _, group in groups], chunksize=8
+            )
+        )
+    road_map = RoadMap(roads, METRES_PER_LON, METRES_PER_LAT)
+    entries, stop_ids = [], []
+    for (title, services), diagram in zip(groups, diagrams):
+        entry, ids = describe_diagram(title, services, diagram, road_map)
+        entries.append(entry)
+        stop_ids.append(ids)
+    return entries, stop_ids
+
+
 def note_partial_service(
     ids: list[int],
     places: dict[int, tuple[int, int]],
@@ -661,7 +805,10 @@ def write_script(path: Path, variable: str, data: Any) -> None:
 
 def main() -> None:
     """Build the data files and print a short summary."""
-    tables = fetch_all()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        waiting = pool.submit(fetch_roads)
+        tables = fetch_all()
+        roads = waiting.result()
     variants = build_variants(tables)
     data, stop_ids = build_stops(tables, variants)
     shapes, single_shapes = build_shapes(tables, data["routes"])
@@ -670,8 +817,13 @@ def main() -> None:
     )
     data["varied"] = sorted(lists)  # Indices of the routes with variants.
     info = build_route_info(tables, data["routes"], lists)
+    diagrams, diagram_ids = build_diagrams(
+        tables, data["routes"], lists, shapes, roads
+    )
     # The page loads some files later and has to get the matching ones.
-    content = json.dumps([data, stop_ids, variants, lists, info])
+    content = json.dumps(
+        [data, stop_ids, variants, lists, info, diagrams, diagram_ids]
+    )
     data["version"] = hashlib.sha256(content.encode()).hexdigest()[:12]
     missing = [
         route for route, lines in zip(data["routes"], shapes) if not any(lines)
@@ -702,6 +854,16 @@ def main() -> None:
         DATA_DIR / "info.js",
         "BUS_INFO",
         {"version": data["version"], "routes": info},
+    )
+    write_script(
+        DATA_DIR / "diagrams.js",
+        "BUS_DIAGRAMS",
+        {"version": data["version"], "diagrams": diagrams},
+    )
+    write_script(
+        DATA_DIR / "diagram-ids.js",
+        "BUS_DIAGRAM_IDS",
+        {"version": data["version"], "ids": diagram_ids},
     )
 
 

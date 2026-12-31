@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>臺北公車路線圖</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12' fill='%23173f8a' stroke='%23fff' stroke-width='4'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="routes.css">
+  <!-- Phones, upright or sideways. The preload saves waiting for routes.js. -->
+  <link id="phone-fonts" rel="stylesheet" href="fonts/phone.css" media="(max-width: 767px), (pointer: coarse) and (max-height: 500px)">
+  <link rel="preload" href="fonts/GlowSansTC-Compressed-Regular.woff2" as="font" type="font/woff2" crossorigin media="(max-width: 767px), (pointer: coarse) and (max-height: 500px)">
+</head>
+<body>
+  <header>
+    <div id="title">
+      <div id="menu-area">
+        <button id="menu-button" type="button" aria-label="選單" aria-expanded="false" aria-controls="menu"></button>
+        <nav id="menu" aria-label="頁面" hidden>
+          <a href="index.html">地圖</a>
+          <a href="routes.html" aria-current="page">路線圖</a>
+        </nav>
+      </div>
+      <h1>臺北公車地圖</h1>
+      <button id="live" type="button" aria-pressed="false">LIVE</button>
+    </div>
+    <div id="search">
+      <input type="text" placeholder="搜尋..." aria-label="搜尋路線或站牌" role="combobox" aria-expanded="false" aria-controls="options" aria-autocomplete="list" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+      <ul id="options" role="listbox" aria-label="建議" hidden></ul>
+    </div>
+  </header>
+  <main id="diagrams" tabindex="-1">
+    <p id="filter" role="status" hidden></p>
+    <div id="list"></div>
+    <footer>
+      資料來源：臺北市政府、新北市政府　路名 © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> 貢獻者　Uicons by <a href="https://www.flaticon.com/uicons">Flaticon</a>
+    </footer>
+  </main>
+  <script src="data/stops.js"></script>
+  <script src="data/diagrams.js"></script>
+  <script src="menu.js"></script>
+  <script src="common.js"></script>
+  <script src="search.js"></script>
+  <script src="loader.js"></script>
+  <script src="live.js"></script>
+  <script src="diagram.js"></script>
+  <script src="routes.js"></script>
+</body>
+</html>

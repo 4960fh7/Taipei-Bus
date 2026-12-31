@@ -14,6 +14,13 @@
 <body>
   <header>
     <div id="title">
+      <div id="menu-area">
+        <button id="menu-button" type="button" aria-label="選單" aria-expanded="false" aria-controls="menu"></button>
+        <nav id="menu" aria-label="頁面" hidden>
+          <a href="index.html" aria-current="page">地圖</a>
+          <a href="routes.html">路線圖</a>
+        </nav>
+      </div>
       <h1>臺北公車地圖</h1>
       <button id="live" type="button" aria-pressed="false">LIVE</button>
     </div>
@@ -29,6 +36,8 @@
   <script src="vendor/maplibre-gl/maplibre-gl.js"></script>
   <script src="data/stops.js"></script>
   <script src="data/shapes.js"></script>
+  <script src="menu.js"></script>
+  <script src="common.js"></script>
   <script src="search.js"></script>
   <script src="labels.js"></script>
   <script src="loader.js"></script>

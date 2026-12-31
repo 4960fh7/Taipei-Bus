@@ -40,7 +40,15 @@ EXTRA_RANGES = (
     (0x2010, 0x2027),
     (0x3040, 0x30FF),
 )
-TEXT_FILES = ("data/stops.js", "app.js", "index.html")
+TEXT_FILES = (
+    "data/stops.js",
+    "data/diagrams.js",
+    "app.js",
+    "common.js",
+    "routes.js",
+    "index.html",
+    "routes.html",
+)
 
 
 def read_big5(first_lead: int, last_lead: int) -> set[int]:
