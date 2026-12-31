@@ -9,6 +9,7 @@ too large for a web page, which reads the compact files generated here instead.
 Only the arrival times (``live.js``) come straight from the source. They refer
 to stops by ID; ``data/stop-ids.js`` tells which ID belongs to which stop, and
 which stops the variants of a route have, as the buses only name their variant.
+Fares and timetables are summed up in ``data/info.js``, see ``route_info.py``.
 
 Let S be the number of stops, P the number of path details and R the number
 of routes. Merging the stops takes O(S log S + P + R log R) time and
@@ -30,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from route_info import describe_route, read_schedules
 from variant_labels import (
     MIN_STOPS,
     describe_service,
@@ -42,7 +44,15 @@ BASE_URL = "https://tcgbusfs.blob.core.windows.net"
 # "blobbus" (listed in the document) only holds routes managed by Taipei City.
 # "ntpcbus" is its New Taipei City counterpart with an identical schema.
 CONTAINERS = ("blobbus", "ntpcbus")
-TABLES = ("StopLocation", "Route", "PathDetail", "Stop", "BusShape")
+TABLES = (
+    "StopLocation",
+    "Route",
+    "PathDetail",
+    "Stop",
+    "BusShape",
+    "TimeTable",
+    "SemiTimeTable",
+)
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
 # Records kept in the source for tracking purposes where no bus stops.
@@ -443,6 +453,47 @@ def build_variant_lists(
     return result
 
 
+def build_route_info(
+    tables: Tables,
+    routes: list[str],
+    lists: dict[int, list[list[Any]]],
+) -> list[list[Any] | None]:
+    """Describe fares and departures of every route (see ``route_info``).
+
+    ``lists`` is the result of ``build_variant_lists``; the headways are in the
+    same order. Takes time in proportion to the size of the tables.
+    """
+    index = {route: i for i, route in enumerate(routes)}
+    result: list[list[Any] | None] = [None] * len(routes)
+    for container in CONTAINERS:
+        schedules = read_schedules(
+            tables[container, "TimeTable"], tables[container, "SemiTimeTable"]
+        )
+        directions: dict[int, int] = defaultdict(int)
+        for (_, direction), served in find_variants(tables, container).items():
+            if direction > 1:
+                continue
+            for variant, stops in served.items():
+                # Fewer stops are only the end of a trip the other way.
+                if len(stops) >= MIN_STOPS:
+                    directions[variant] |= 1 << direction
+        records: dict[str, dict[int, Record]] = defaultdict(dict)
+        for route in tables[container, "Route"]:
+            records[route["nameZh"].strip()][route["pathAttributeId"]] = route
+        for name, by_variant in records.items():
+            route = index.get(name)
+            if route is None:
+                continue
+            groups = [ids for _, ids, *_ in lists.get(route, [])]
+            result[route] = describe_route(
+                next(iter(by_variant.values())),
+                groups or [sorted(by_variant)],
+                schedules,
+                directions,
+            )
+    return result
+
+
 def note_partial_service(
     ids: list[int],
     places: dict[int, tuple[int, int]],
@@ -618,8 +669,9 @@ def main() -> None:
         tables, data, stop_ids, variants, single_shapes
     )
     data["varied"] = sorted(lists)  # Indices of the routes with variants.
+    info = build_route_info(tables, data["routes"], lists)
     # The page loads some files later and has to get the matching ones.
-    content = json.dumps([data, stop_ids, variants, lists])
+    content = json.dumps([data, stop_ids, variants, lists, info])
     data["version"] = hashlib.sha256(content.encode()).hexdigest()[:12]
     missing = [
         route for route, lines in zip(data["routes"], shapes) if not any(lines)
@@ -645,6 +697,11 @@ def main() -> None:
         DATA_DIR / "variants.js",
         "BUS_VARIANTS",
         {"version": data["version"], "routes": lists},
+    )
+    write_script(
+        DATA_DIR / "info.js",
+        "BUS_INFO",
+        {"version": data["version"], "routes": info},
     )
 
 

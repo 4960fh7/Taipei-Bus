@@ -303,7 +303,7 @@ h1 {
   font-weight: 700;
 }
 
-#selected-route p {
+#selected-route > p {
   margin: 0;
   font-size: 15px;
   line-height: 1.45;
@@ -315,20 +315,84 @@ h1 {
   font-weight: 700;
 }
 
-/* Different ways that the buses of the selected route take. */
-.variants {
+/* Information and variants of the selected route. */
+.body {
   max-height: min(224px, 34vh);
   margin: 8px -7px 0;
-  padding: 0;
   overflow-y: auto;
-  list-style: none;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.unfolded {
+  width: 348px;
+  background: rgb(255 255 255 / 94%); /* Small text needs more contrast. */
+}
+
+.unfolded .body {
+  max-height: min(460px, 60vh);
 }
 
 /* Phones need the space for the map. */
 @media (max-width: 600px) {
-  .variants {
+  .body {
     max-height: 154px;
   }
+
+  .unfolded .body {
+    max-height: 44vh;
+  }
+}
+
+.body[hidden] {
+  display: none;
+}
+
+.body p {
+  margin: 0;
+}
+
+.body dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 10px;
+  margin: 0;
+  padding: 0 7px;
+}
+
+.body dt {
+  color: #66718a;
+}
+
+.body dd {
+  min-width: 0;
+  margin: 0;
+}
+
+.body .line,
+.body .remark {
+  color: #4b566d;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.body .remark {
+  color: #7a4a00;
+}
+
+/* Different ways that the buses of the selected route take. */
+.variants {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.unfolded .variants {
+  margin-top: 6px;
+}
+
+.variants .schedule {
+  padding: 1px 7px 7px 18px;
 }
 
 .variants button {

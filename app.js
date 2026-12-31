@@ -626,7 +626,8 @@
     area.ariaLive = "off"; // Screen readers need not repeat every update.
     area.append(...others);
     updateArrivals();
-    pinnedBox.replaceChildren(createFoldButton(), first, area);
+    const foldButton = createFoldButton("路線清單", true);
+    pinnedBox.replaceChildren(foldButton, first, area);
     pinnedBox.hidden = false;
     pinnedBox.classList.remove("wide", "folded");
     const rows = area.querySelectorAll("li");
@@ -637,13 +638,13 @@
     }
   }
 
-  /** Button that folds and unfolds the routes in the pinned box. */
-  function createFoldButton() {
+  /** Button that folds and unfolds a part of a box. */
+  function createFoldButton(label, isExpanded) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "fold";
-    button.ariaLabel = "路線清單";
-    button.ariaExpanded = "true";
+    button.ariaLabel = label;
+    button.ariaExpanded = String(isExpanded);
     return button;
   }
 
@@ -665,7 +666,9 @@
       heading.textContent = name;
       return [heading, createList(served)];
     });
-    if (box === pinnedBox) content.unshift(createFoldButton());
+    if (box === pinnedBox) {
+      content.unshift(createFoldButton("路線清單", true));
+    }
     box.replaceChildren(...content);
     box.hidden = false;
     box.classList.remove("wide", "folded");
@@ -852,40 +855,142 @@
     return [...common].map(([bit, text]) => `${toward(route, bit)}：${text}`);
   }
 
-  let variantList = { key: "", element: null }; // Of the selected route.
+  // Fares and departures of all routes (see scripts/route_info.py). They are
+  // only loaded once the user unfolds them.
+  let routeInfo = null;
+  let isUnfolded = false; // Stays the same for the next route.
+
+  const infoButton = createFoldButton("路線資訊", false);
+  const routeBody = document.createElement("div"); // Scrolls if necessary.
+  routeBody.className = "body";
+  let bodyKey = ""; // Tells what the body shows.
 
   /**
-   * List the variants of the selected route in its directions as buttons, or
-   * return null if there is only one or if they are not loaded yet.
+   * Show first to last departure and the headways by day.
+   *
+   * @param {Array} rows [directions, days, first to last, further lines].
    */
-  function createVariantList() {
-    const { route, directions, variant } = selectedRoute;
-    const shown = (variants.get(route) ?? [])
-      .map(({ label, ways }, index) => ({ label, ways, index }))
-      .filter(({ ways }) =>
-        ways.some((way, i) => way !== null && directions & DIRECTION_BITS[i]),
-      );
-    if (shown.length < 2) return null;
-    // Keeping the elements also keeps the focus and the scroll position.
-    const key = `${route},${directions}`;
-    if (variantList.key !== key) {
-      const element = document.createElement("ul");
-      element.className = "variants";
-      for (const { label, index } of shown) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.dataset.variant = index;
-        button.textContent = label;
-        const item = document.createElement("li");
-        item.append(button);
-        element.append(item);
+  function createSchedule(rows) {
+    const { route, directions } = selectedRoute;
+    const [departure, destination] = termini[route];
+    const shown = rows.filter(([bits]) => bits & directions);
+    const list = document.createElement("div");
+    list.className = "schedule";
+    if (shown.length === 0) list.textContent = "未提供";
+    for (const [bits, days, span, lines] of shown) {
+      const row = document.createElement("p");
+      const day = document.createElement("strong");
+      day.textContent = days;
+      row.append(day, ` ${span}`);
+      if (directions === BOTH_DIRECTIONS && bits !== BOTH_DIRECTIONS) {
+        const end = bits === DIRECTION_BITS[0] ? destination : departure;
+        day.after(` 往${end}`);
       }
-      variantList = { key, element };
+      list.append(row);
+      for (const line of lines) list.append(createLine("line", line));
     }
-    for (const button of variantList.element.querySelectorAll("button")) {
+    return list;
+  }
+
+  function createLine(className, text) {
+    const line = document.createElement("p");
+    line.className = className;
+    line.textContent = text;
+    return line;
+  }
+
+  /** List fare, buffer zone, first and last buses and headways of the route. */
+  function createInfo(info, headways) {
+    const [fare, buffer, ends, endRemarks, , headwayRemarks] = info;
+    const toRemarks = (texts) =>
+      texts.map((text) => createLine("remark", text));
+    const list = document.createElement("dl");
+    for (const [title, ...content] of [
+      ["收費方式", fare],
+      ["分段緩衝", buffer],
+      ["頭末班車", createSchedule(ends), ...toRemarks(endRemarks)],
+      ["發車間隔", headways, ...toRemarks(headwayRemarks)],
+    ]) {
+      const term = document.createElement("dt");
+      term.textContent = title;
+      const description = document.createElement("dd");
+      description.append(...content);
+      list.append(term, description);
+    }
+    return list;
+  }
+
+  /**
+   * Show the information about the selected route if it is unfolded, and the
+   * variants in its directions as buttons, if there are several.
+   */
+  function renderRouteBody() {
+    const { route, directions, variant } = selectedRoute;
+    const info = isUnfolded && routeInfo !== null ? routeInfo[route] : null;
+    const known = variants.get(route);
+    const key = [route, directions, known !== undefined, info !== null].join();
+    // Keeping the elements also keeps the focus and the scroll position.
+    if (bodyKey !== key) {
+      bodyKey = key;
+      const shown = (known ?? [])
+        .map(({ label, ways }, index) => ({ label, ways, index }))
+        .filter(({ ways }) =>
+          ways.some((way, i) => way !== null && directions & DIRECTION_BITS[i]),
+        );
+      const isSingle = shown.length < 2;
+      routeBody.replaceChildren();
+      if (info !== null) {
+        const only = shown[0]?.index ?? 0;
+        const isReady = !variedRoutes.has(route) || known !== undefined;
+        const headways =
+          isSingle && isReady ? createSchedule(info[4][only]) : "各支線如下";
+        routeBody.append(createInfo(info, headways));
+      }
+      if (!isSingle) {
+        const element = document.createElement("ul");
+        element.className = "variants";
+        for (const { label, index } of shown) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.dataset.variant = index;
+          button.textContent = label;
+          const item = document.createElement("li");
+          item.append(button);
+          if (info !== null) item.append(createSchedule(info[4][index]));
+          element.append(item);
+        }
+        routeBody.append(element);
+      }
+      routeBody.scrollTop = 0;
+    }
+    for (const button of routeBody.querySelectorAll("button")) {
       button.ariaPressed = String(Number(button.dataset.variant) === variant);
     }
-    return variantList.element;
+    routeBody.hidden = routeBody.childElementCount === 0;
+    routeBox.classList.toggle("unfolded", info !== null);
+  }
+
+  let loadingInfo = null; // Promise.
+
+  /** Load the information about all routes and show that of the selected one. */
+  function loadInfo() {
+    loadingInfo ??= window.loadBusData("info.js", "BUS_INFO", version).then(
+      (loaded) => {
+        routeInfo = loaded.routes;
+        renderRouteBox();
+      },
+      (error) => {
+        console.warn(error);
+        loadingInfo = null; // Try again next time.
+        isUnfolded = false;
+        renderRouteBox();
+      },
+    );
+  }
+
+  function toggleInfo() {
+    isUnfolded = !isUnfolded;
+    renderRouteBox();
   }
 
   let loadingVariants = null; // Promise.
@@ -917,7 +1022,7 @@
       );
   }
 
-  /** Show the name, the termini and the variants of the selected route. */
+  /** Show name, termini, variants and information of the selected route. */
   function renderRouteBox() {
     if (selectedRoute === null) {
       routeBox.hidden = true;
@@ -926,6 +1031,8 @@
     }
     const { route, directions } = selectedRoute;
     if (variedRoutes.has(route)) loadVariants();
+    if (isUnfolded) loadInfo();
+    infoButton.ariaExpanded = String(isUnfolded);
     const heading = document.createElement("h2");
     heading.append(createRoute("span", route));
     const ends = document.createElement("p");
@@ -946,18 +1053,18 @@
       note.textContent = text;
       return note;
     });
-    const list = createVariantList();
-    const old = [...routeBox.children].filter((child) => child !== list);
-    if (list === null || list.parentElement !== routeBox) {
-      routeBox.replaceChildren(heading, ends, ...notes);
-      if (list !== null) routeBox.append(list);
-    } else {
-      // Moving the list would lose its focus and scroll position.
-      for (const child of old) child.remove();
-      list.before(heading, ends, ...notes);
+    renderRouteBody();
+    if (routeBody.parentElement !== routeBox) {
+      routeBox.replaceChildren(infoButton, routeBody);
     }
+    // Moving the button or the body would lose the focus.
+    for (const child of [...routeBox.children]) {
+      if (child !== infoButton && child !== routeBody) child.remove();
+    }
+    infoButton.after(heading, ends, ...notes);
     routeBox.hidden = false;
-    list?.classList.toggle("scrolls", list.scrollHeight > list.clientHeight);
+    const isTooLong = routeBody.scrollHeight > routeBody.clientHeight;
+    routeBody.classList.toggle("scrolls", isTooLong);
     placeRouteBox();
   }
 
@@ -1576,7 +1683,8 @@
   });
   routeBox.addEventListener("click", (event) => {
     const button = event.target.closest("button");
-    if (button) toggleVariant(Number(button.dataset.variant));
+    if (button === infoButton) toggleInfo();
+    else if (button) toggleVariant(Number(button.dataset.variant));
   });
   map.getCanvasContainer().addEventListener("mouseleave", () => {
     cancelAnimationFrame(frame);
