@@ -42,6 +42,82 @@ h1 {
   white-space: nowrap;
 }
 
+#title {
+  display: flex;
+  flex: none;
+  gap: 14px;
+  align-items: center;
+}
+
+#live {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  border: 1.5px solid rgb(255 255 255 / 60%);
+  border-radius: 14px;
+  background: none;
+  color: #fff;
+  font: 700 13px var(--font);
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}
+
+#live::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentcolor;
+  content: "";
+}
+
+/* Leaves more room for the search on phones. */
+@media (max-width: 480px) {
+  header {
+    gap: 12px;
+    padding: 10px 12px;
+  }
+
+  h1 {
+    letter-spacing: 0.04em;
+  }
+
+  #title {
+    gap: 9px;
+  }
+}
+
+#live:hover {
+  border-color: #fff;
+}
+
+#live:focus-visible {
+  outline: 3px solid #ffb84d;
+}
+
+#live[aria-pressed="true"] {
+  border-color: #e3001b;
+  background: #e3001b;
+}
+
+#live[data-state="loading"]::before {
+  animation: blink 0.8s ease-in-out infinite alternate;
+}
+
+/* The latest download failed. */
+#live[data-state="error"] {
+  border-color: #ffb84d;
+  background: none;
+  color: #ffb84d;
+}
+
+@keyframes blink {
+  to {
+    opacity: 0.2;
+  }
+}
+
 #search {
   position: relative;
   z-index: 4; /* The suggestions cover the boxes on the map. */
@@ -233,8 +309,68 @@ h1 {
   line-height: 1.45;
 }
 
+#selected-route .note {
+  margin-top: 4px;
+  color: #66718a;
+  font-weight: 700;
+}
+
+/* The next buses in live mode, one per row. */
+.arrivals {
+  position: relative; /* app.js measures the rows from here. */
+}
+
+.arrivals.scrolls {
+  margin-right: -8px;
+  padding-right: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  touch-action: pan-y;
+}
+
+.arrivals ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.arrivals li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  height: 32px;
+  padding: 0 3px; /* Room for the outline of the buttons. */
+}
+
+.arrivals .toward {
+  color: #4a5670;
+  font-size: 13px;
+  overflow: hidden; /* Very long names of termini. */
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Wide enough for all texts, so that the box keeps its size. */
+.arrivals .time {
+  flex: none;
+  min-width: 92px;
+  margin-left: auto;
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* The same colours as on the labels, see app.js. */
+.time.soon { color: #c8102e; }
+.time.later { color: #0b5cad; }
+.time.none { color: #66718a; }
+
 #pinned .route {
   display: block;
+  flex: none;
   border: 0;
   font-family: inherit;
   cursor: pointer;
@@ -282,7 +418,8 @@ h1 {
   padding-right: 30px;
 }
 
-.folded .routes {
+.folded .routes,
+.folded .arrivals {
   display: none;
 }
 
@@ -315,7 +452,8 @@ h1 {
   list-style: none;
 }
 
-.routes + h2 {
+.routes + h2,
+.arrivals h2 {
   margin-top: 14px;
 }
 

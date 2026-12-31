@@ -1,7 +1,7 @@
 (async () => {
   "use strict";
 
-  const { routes, termini, commuter } = window.BUS_DATA;
+  const { routes, termini, commuter, version } = window.BUS_DATA;
   const shapes = window.BUS_SHAPES;
   const commuterRoutes = new Set(commuter); // Based on official categories.
 
@@ -16,6 +16,7 @@
       served: served.map((code) => ({
         route: code >> 2,
         directions: code & 3,
+        ids: [[], []], // By direction; only known in live mode.
       })),
     })),
   }));
@@ -46,11 +47,13 @@
   const LABEL_ZOOM = 14; // Zoom level from which the stops show their names.
   const ALL_LABELS_ZOOM = 16; // Same, including names without a free place.
   const LABEL_SIZE = 11;
+  const TIME_FONT = "Noto Sans Bold"; // Arrival times on the labels.
   const LABEL_INTERVAL = 150; // Milliseconds between updates while moving.
   const HIT_RADIUS = 6; // Extra pixels around the cursor, for small dots.
   const EDGE = 8; // Minimum gap between a box and the window edge.
   const CORNER_GAP = 14; // Between the route box and the edges of the map.
   const DRAG_THRESHOLD = 4;
+  const MAX_ARRIVALS = 6; // Buses in the box of a stop without scrolling.
   const ROUTE_PADDING = 40; // Between a selected route and the map edges.
   // The map stays if nothing on it would move by more pixels than this. Less
   // than the padding, so that the whole route is visible anyway.
@@ -89,6 +92,16 @@
     orange: "#f7a823",
     yellow: "#e6b800",
   };
+  // Arrival times: status codes of the source, and colours by urgency.
+  const NO_BUS = {
+    "-1": "未發車",
+    "-2": "交管不停靠",
+    "-3": "末班車已過",
+    "-4": "今日未營運",
+  };
+  const NOT_STOPPING = -2;
+  const SOON = 180; // Seconds.
+  const TIME_COLORS = { soon: "#c8102e", later: "#0b5cad", none: "#66718a" };
   const BEARINGS = {
     N: "往北",
     NE: "往東北",
@@ -337,7 +350,21 @@
       type: "symbol",
       source: "labels",
       layout: {
-        "text-field": ["get", "name"],
+        "text-field": [
+          "format",
+          ["get", "name"],
+          {},
+          ...[0, 1].flatMap((i) => [
+            ["coalesce", ["get", `time${i}`], ""],
+            {
+              "text-font": ["literal", [TIME_FONT]],
+              "text-color": [
+                "to-color",
+                ["coalesce", ["get", `color${i}`], TIME_COLORS.none],
+              ],
+            },
+          ]),
+        ],
         "text-font": [LABEL_FONT],
         "text-size": LABEL_SIZE,
         "text-max-width": 100, // The names contain their line breaks.
@@ -459,6 +486,97 @@
     return list;
   }
 
+  /** Where the buses of a route go in one direction. */
+  function toward(route, bit) {
+    const [departure, destination] = termini[route];
+    return `往${bit === DIRECTION_BITS[0] ? destination : departure}`;
+  }
+
+  /** Text and urgency of an arrival, see getArrival in live.js. */
+  function describeArrival(seconds) {
+    if (seconds === null) {
+      const text = live.state === "loading" ? "⋯" : "無資料";
+      return { text, urgency: "none", isStatus: true };
+    }
+    if (seconds < 0) {
+      const text = NO_BUS[seconds] ?? "無資料";
+      return { text, urgency: "none", isStatus: true };
+    }
+    const urgency = seconds < SOON ? "soon" : "later";
+    const minutes = Math.floor(seconds / 60);
+    const hours = Math.floor(minutes / 60);
+    let text = `${minutes} 分`;
+    if (seconds === 0) text = "進站中";
+    else if (minutes === 0) text = "即將進站";
+    else if (hours > 0) text = `${hours} 小時 ${minutes % 60} 分`;
+    return { text, urgency, isStatus: false };
+  }
+
+  let timeCells = []; // Elements with arrival times and their stop IDs.
+
+  /** Like createRouteButtons, with one bus and its arrival time per row. */
+  function createArrivals(served) {
+    const list = document.createElement("ul");
+    for (const entry of served) {
+      const { route, directions } = entry;
+      DIRECTION_BITS.forEach((bit, direction) => {
+        if (!(directions & bit)) return;
+        const button = createRoute("button", route);
+        button.type = "button";
+        button.dataset.route = route;
+        button.dataset.directions = bit;
+        const time = document.createElement("span");
+        // The IDs may only arrive later, so they are not read yet.
+        timeCells.push({ time, getIds: () => entry.ids[direction] });
+        const item = document.createElement("li");
+        item.append(button, time);
+        if (directions === BOTH_DIRECTIONS) {
+          // Tells the two rows of the route apart.
+          const end = document.createElement("span");
+          end.className = "toward";
+          end.textContent = toward(route, bit);
+          button.after(end);
+        }
+        list.append(item);
+      });
+    }
+    return list;
+  }
+
+  function updateArrivals() {
+    for (const { time, getIds } of timeCells) {
+      const { text, urgency } = describeArrival(live.getArrival(getIds()));
+      time.textContent = text;
+      time.className = `time ${urgency}`;
+    }
+  }
+
+  /** Fill the pinned box with the next bus of every route at a stop. */
+  function renderArrivals(index) {
+    timeCells = [];
+    const [first, ...others] = stops[index].stations.flatMap(
+      ({ name, served }) => {
+        const heading = document.createElement("h2");
+        heading.textContent = name;
+        return [heading, createArrivals(served)];
+      },
+    );
+    const area = document.createElement("div");
+    area.className = "arrivals";
+    area.ariaLive = "off"; // Screen readers need not repeat every update.
+    area.append(...others);
+    updateArrivals();
+    pinnedBox.replaceChildren(createFoldButton(), first, area);
+    pinnedBox.hidden = false;
+    pinnedBox.classList.remove("wide", "folded");
+    const rows = area.querySelectorAll("li");
+    if (rows.length > MAX_ARRIVALS) {
+      const { offsetTop, offsetHeight } = rows[MAX_ARRIVALS - 1];
+      area.style.maxHeight = `${offsetTop + offsetHeight}px`;
+      area.classList.add("scrolls");
+    }
+  }
+
   /** Button that folds and unfolds the routes in the pinned box. */
   function createFoldButton() {
     const button = document.createElement("button");
@@ -477,6 +595,10 @@
 
   /** Fill a box with the station name(s) and routes of a stop. */
   function renderBox(box, index) {
+    if (box === pinnedBox && live.isOn) {
+      renderArrivals(index);
+      return;
+    }
     const createList = box === pinnedBox ? createRouteButtons : createRouteList;
     const content = stops[index].stations.flatMap(({ name, served }) => {
       const heading = document.createElement("h2");
@@ -601,6 +723,66 @@
     moveBox(routeBox, ...(corners.find(isFree) ?? corners[0]));
   }
 
+  // Arrival times of the selected route in live mode: what (nearly) all stops
+  // of a direction have in common, and the rest by stop.
+  let routeTimes = { common: new Map(), byStop: new Map() };
+
+  function updateRouteTimes() {
+    routeTimes = { common: new Map(), byStop: new Map() };
+    if (!live.isOn || selectedRoute === null) return;
+    const { route, directions } = selectedRoute;
+    DIRECTION_BITS.forEach((bit, direction) => {
+      if (!(directions & bit)) return;
+      const times = stopsOf({ route, directions: bit }).map((stop) => {
+        const ids = stops[stop].stations
+          .flatMap(({ served }) => served)
+          .filter((entry) => entry.route === route)
+          .flatMap((entry) => entry.ids[direction]);
+        const seconds = live.getArrival(ids);
+        return { stop, bit, seconds, ...describeArrival(seconds) };
+      });
+      if (times.length === 0) return;
+      // Single stops that are left out do not matter for the whole route.
+      const regular = times.filter(
+        ({ seconds }) => seconds !== null && seconds !== NOT_STOPPING,
+      );
+      const [{ text, isStatus }] = regular.length > 0 ? regular : times;
+      const isCommon =
+        isStatus && regular.every((time) => time.text === text);
+      if (isCommon) routeTimes.common.set(bit, text);
+      for (const time of times) {
+        if (isCommon && time.text === text) continue;
+        const known = routeTimes.byStop.get(time.stop);
+        if (known) known.push(time);
+        else routeTimes.byStop.set(time.stop, [time]);
+      }
+    });
+  }
+
+  /** Arrival times to append to the label of a stop, at most two. */
+  function labelTimes({ route }, stop) {
+    const times = routeTimes.byStop.get(stop) ?? [];
+    const served = routeStops[route].get(stop) & selectedRoute.directions;
+    return times.map(({ bit, text, urgency }) => ({
+      // At a stop for both directions, the times need an explanation.
+      text:
+        served === BOTH_DIRECTIONS
+          ? `\n${toward(route, bit)} ${text}`
+          : `  ${text}`,
+      color: TIME_COLORS[urgency],
+    }));
+  }
+
+  /** Lines about a whole direction of the selected route, in live mode. */
+  function describeCommon(available) {
+    const { route, directions } = selectedRoute;
+    const { common } = routeTimes;
+    const shown = DIRECTION_BITS.filter((bit) => directions & available & bit);
+    const texts = new Set(shown.map((bit) => common.get(bit)));
+    if (texts.size === 1) return [...texts].filter(Boolean);
+    return [...common].map(([bit, text]) => `${toward(route, bit)}：${text}`);
+  }
+
   /** Show the name and the termini of the selected route. */
   function renderRouteBox() {
     if (selectedRoute === null) {
@@ -621,7 +803,13 @@
       [inbound]: `${destination} → ${departure}`,
       [BOTH_DIRECTIONS]: `${departure} ↔ ${destination}`,
     }[directions & available];
-    routeBox.replaceChildren(heading, ends);
+    const notes = describeCommon(available).map((text) => {
+      const note = document.createElement("p");
+      note.className = "note";
+      note.textContent = text;
+      return note;
+    });
+    routeBox.replaceChildren(heading, ends, ...notes);
     routeBox.hidden = false;
     placeRouteBox();
   }
@@ -698,7 +886,13 @@
   }
 
   const measure = document.createElement("canvas").getContext("2d");
-  measure.font = `${LABEL_SIZE}px "${LABEL_FONT}", sans-serif`;
+
+  function measureText(text, font = LABEL_FONT) {
+    const weight = font === TIME_FONT ? "bold " : "";
+    // Setting the font every time makes the canvas notice a new font.
+    measure.font = `${weight}${LABEL_SIZE}px "${font}", sans-serif`;
+    return measure.measureText(text).width;
+  }
 
   /** Break long names, before the bracket if there is one. */
   function wrapName(name) {
@@ -713,20 +907,33 @@
     .map(({ position, stations }, id) => {
       const names = [...new Set(stations.map(({ name }) => name))];
       const lines = names.flatMap(wrapName);
-      const widths = lines.map((line) => measure.measureText(line).width);
+      const widths = lines.map((line) => measureText(line));
       const { x, y } = maplibregl.MercatorCoordinate.fromLngLat(position);
       const served = stations.flatMap((station) => station.served);
       return {
         id,
         name: lines.join("\n"),
-        width: Math.max(...widths) + 9, // With the padding and the border.
-        height: 1.2 * LABEL_SIZE * lines.length + 5,
+        widths,
         mercator: [x, y],
         routeCount: new Set(served.map(({ route }) => route)).size,
       };
     })
     .sort((a, b) => b.routeCount - a.routeCount || a.id - b.id);
   let labels = createLabels();
+
+  /** Size of a label with its arrival times, padding and border. */
+  function labelSize({ widths }, times) {
+    const lines = [...widths];
+    for (const { text } of times) {
+      const width = measureText(text.trimStart(), TIME_FONT);
+      if (text.startsWith("\n")) lines.push(width);
+      else lines.push(lines.pop() + measureText("  ", TIME_FONT) + width);
+    }
+    return {
+      width: Math.max(...lines) + 9,
+      height: 1.2 * LABEL_SIZE * lines.length + 5,
+    };
+  }
 
   function dotRadius(zoom) {
     const next = DOT_SIZES.findIndex(([level]) => level > zoom);
@@ -785,6 +992,7 @@
     const radius = dotRadius(zoom);
     const candidates = [];
     const dots = [];
+    const timesOf = new Map(); // Label -> arrival times.
     for (const label of labels) {
       const [mercatorX, mercatorY] = label.mercator;
       if (
@@ -800,8 +1008,11 @@
       dots.push({ x, y, radius: full, important });
       // The box of the pinned stop already shows its name.
       if (important && label.id !== pinned) {
-        const { id, width, height } = label;
-        candidates.push({ id, x, y, width, height, gap: full + 3 });
+        const { id } = label;
+        const times = onRoute === null ? [] : labelTimes(selectedRoute, id);
+        timesOf.set(id, times);
+        const size = labelSize(label, times);
+        candidates.push({ id, x, y, ...size, gap: full + 3 });
       }
     }
     const lines = [];
@@ -827,7 +1038,12 @@
       .map(({ id, name }) => {
         const { offsetX, offsetY } = places.get(id);
         const offset = [offsetX / LABEL_SIZE, offsetY / LABEL_SIZE];
-        return { ...toPoint(id), properties: { name, offset } };
+        const properties = { name, offset };
+        timesOf.get(id).forEach(({ text, color }, i) => {
+          properties[`time${i}`] = text;
+          properties[`color${i}`] = color;
+        });
+        return { ...toPoint(id), properties };
       });
     source.setData(toCollection(features));
   }
@@ -835,8 +1051,6 @@
   /** Use the fonts that have become available or that apply from now on. */
   async function changeFonts() {
     await loadFonts();
-    // Setting the font again makes the canvas look it up again.
-    measure.font = `${LABEL_SIZE}px "${LABEL_FONT}", sans-serif`;
     labels = createLabels();
     if (servedGlyphs !== null) {
       updateMapFonts();
@@ -885,6 +1099,18 @@
     );
   }
 
+  /** Highlight the selected route in the box of the pinned stop. */
+  function updatePressed() {
+    for (const button of pinnedBox.querySelectorAll("button.route")) {
+      const { route, directions } = toRoute(button);
+      // Live mode has a button for every direction, the normal mode has not.
+      button.ariaPressed = String(
+        selectedRoute?.route === route &&
+          (selectedRoute.directions & directions) !== 0,
+      );
+    }
+  }
+
   /** Replace the selection: a stop, a route, or a route at a stop. */
   function select({ stop = null, route = null }) {
     selectedRoute = route;
@@ -900,12 +1126,57 @@
         placePinned();
       }
     }
-    for (const button of pinnedBox.querySelectorAll("button.route")) {
-      button.ariaPressed = String(isSelectedRoute(toRoute(button)));
-    }
+    updatePressed();
+    updateRouteTimes();
     renderRouteBox();
     drawSelection();
   }
+
+  /** Give every stop the IDs by which the source of the arrivals knows it. */
+  function assignStopIds(ids) {
+    let next = 0;
+    for (const { stations } of stops) {
+      for (const entry of stations.flatMap(({ served }) => served)) {
+        entry.ids = DIRECTION_BITS.map((bit) => {
+          if (!(entry.directions & bit)) return [];
+          next += 1;
+          return [ids[next - 1]].flat();
+        });
+      }
+    }
+  }
+
+  const liveButton = document.getElementById("live");
+  let boxIsLive = false; // Whether the pinned box shows arrival times.
+
+  /** Show the new arrival times, or that the live mode has been switched. */
+  function showLive() {
+    liveButton.ariaPressed = String(live.isOn);
+    liveButton.dataset.state = live.state;
+    if (live.isOn !== boxIsLive) {
+      boxIsLive = live.isOn;
+      if (pinned !== null) {
+        renderBox(pinnedBox, pinned);
+        updatePressed();
+        placePinned();
+      }
+    } else if (live.isOn) {
+      updateArrivals();
+    }
+    if (selectedRoute !== null) {
+      updateRouteTimes();
+      renderRouteBox();
+      updateLabels(true);
+    }
+  }
+
+  const live = window.createLive({
+    version,
+    onStopIds: assignStopIds,
+    onChange: showLive,
+  });
+  liveButton.addEventListener("click", live.toggle);
+  if (live.wasOn()) live.toggle(); // The page has been reloaded.
 
   function toRoute({ dataset }) {
     return {
@@ -1070,10 +1341,18 @@
 
     box.addEventListener("pointerdown", (event) => {
       const area = box.getBoundingClientRect();
-      const onScrollbar = event.clientX - area.left > box.clientWidth;
+      const list = event.target.closest(".scrolls");
+      const onScrollbar = [box, list].some(
+        (element) =>
+          element !== null &&
+          event.clientX - element.getBoundingClientRect().left >
+            element.clientWidth,
+      );
       if (event.button !== 0 || onScrollbar) return;
       document.querySelector(".front")?.classList.remove("front");
       box.classList.add("front");
+      // Fingers scroll the arrivals; the rest of the box still moves it.
+      if (list !== null && event.pointerType !== "mouse") return;
       grab = {
         x: event.clientX,
         y: event.clientY,

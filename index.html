@@ -13,7 +13,10 @@
 </head>
 <body>
   <header>
-    <h1>臺北公車地圖</h1>
+    <div id="title">
+      <h1>臺北公車地圖</h1>
+      <button id="live" type="button" aria-pressed="false">LIVE</button>
+    </div>
     <div id="search">
       <input type="text" placeholder="搜尋..." aria-label="搜尋路線或站牌" role="combobox" aria-expanded="false" aria-controls="options" aria-autocomplete="list" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
       <ul id="options" role="listbox" aria-label="建議" hidden></ul>
@@ -28,6 +31,7 @@
   <script src="data/shapes.js"></script>
   <script src="search.js"></script>
   <script src="labels.js"></script>
+  <script src="live.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

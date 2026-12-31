@@ -4,9 +4,10 @@ Usage (from any directory, standard library only)::
 
     python scripts/build_stops.py
 
-The source files are described in the Data.Taipei API document. The blob
-storage sends no CORS headers, so the web page cannot fetch them directly and
-reads the compact files generated here instead.
+The source files are described in the Data.Taipei API document. They are far
+too large for a web page, which reads the compact files generated here instead.
+Only the arrival times (``live.js``) come straight from the source. They refer
+to stops by ID; ``data/stop-ids.js`` tells which ID belongs to which stop.
 
 Let S be the number of stops, P the number of path details and R the number
 of routes. Merging the stops takes O(S log S + P + R log R) time and
@@ -16,6 +17,7 @@ O(S + P + R) space; the cost of the route shapes is given in ``simplify``.
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import math
 import re
@@ -63,6 +65,10 @@ class Station:
 
     bearings: set[str] = field(default_factory=set)
     routes: dict[str, int] = field(default_factory=lambda: defaultdict(int))
+    # (route, direction) -> IDs in the source, usually a single one.
+    stop_ids: dict[tuple[str, int], list[int]] = field(
+        default_factory=lambda: defaultdict(list)
+    )
 
 
 def fetch(container: str, name: str) -> list[Record]:
@@ -178,8 +184,14 @@ def build_shapes(tables: Tables, routes: list[str]) -> list[list[list[str]]]:
     ]
 
 
-def build_stops(tables: Tables) -> dict[str, list[Any]]:
-    """Merge both cities and return the route names and the map points."""
+def build_stops(
+    tables: Tables,
+) -> tuple[dict[str, Any], list[int | list[int]]]:
+    """Merge both cities into the route names and the map points.
+
+    The second result holds the source IDs of the stops, in the order of the
+    points, their stations, the routes there and the directions of each route.
+    """
     locations: dict[int, Record] = {}
     route_names: dict[int, str] = {}
     commuter_routes: set[str] = set()
@@ -228,7 +240,9 @@ def build_stops(tables: Tables) -> dict[str, list[Any]]:
         if location.get("bearing"):
             station.bearings.add(location["bearing"])
         # Bit 0: served by outbound buses, bit 1: by inbound buses.
-        station.routes[route] |= 1 << int(stop["goBack"])
+        direction = int(stop["goBack"])
+        station.routes[route] |= 1 << direction
+        station.stop_ids[route, direction].append(stop["Id"])
 
     routes = sorted(
         {
@@ -240,7 +254,16 @@ def build_stops(tables: Tables) -> dict[str, list[Any]]:
         key=natural_key,
     )
     index = {route: i for i, route in enumerate(routes)}
-    return {
+    stop_ids = [
+        ids[0] if len(ids) == 1 else sorted(ids)
+        for _, names in sorted(points.items())
+        for _, station in sorted(names.items())
+        for _, ids in sorted(
+            station.stop_ids.items(),
+            key=lambda item: (index[item[0][0]], item[0][1]),
+        )
+    ]
+    data = {
         "routes": routes,
         # Terminus of departure of the outbound and the inbound buses.
         "termini": [termini[route] for route in routes],
@@ -267,6 +290,10 @@ def build_stops(tables: Tables) -> dict[str, list[Any]]:
             for (lon, lat), names in sorted(points.items())
         ],
     }
+    # The page loads the IDs later and has to get the matching file.
+    digest = hashlib.sha256(json.dumps([data, stop_ids]).encode())
+    data["version"] = digest.hexdigest()[:12]
+    return data, stop_ids
 
 
 def write_script(path: Path, variable: str, data: Any) -> None:
@@ -278,9 +305,9 @@ def write_script(path: Path, variable: str, data: Any) -> None:
 
 
 def main() -> None:
-    """Build both data files and print a short summary."""
+    """Build the data files and print a short summary."""
     tables = fetch_all()
-    data = build_stops(tables)
+    data, stop_ids = build_stops(tables)
     shapes = build_shapes(tables, data["routes"])
     missing = [
         route for route, lines in zip(data["routes"], shapes) if not any(lines)
@@ -293,6 +320,11 @@ def main() -> None:
         raise SystemExit("Too few stops found; no file was changed.")
     write_script(DATA_DIR / "stops.js", "BUS_DATA", data)
     write_script(DATA_DIR / "shapes.js", "BUS_SHAPES", shapes)
+    write_script(
+        DATA_DIR / "stop-ids.js",
+        "BUS_STOP_IDS",
+        {"version": data["version"], "ids": stop_ids},
+    )
 
 
 if __name__ == "__main__":
