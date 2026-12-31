@@ -51,6 +51,11 @@
   const EDGE = 8; // Minimum gap between a box and the window edge.
   const CORNER_GAP = 14; // Between the route box and the edges of the map.
   const DRAG_THRESHOLD = 4;
+  const ROUTE_PADDING = 40; // Between a selected route and the map edges.
+  // The map stays if nothing on it would move by more pixels than this. Less
+  // than the padding, so that the whole route is visible anyway.
+  const MIN_SHIFT = 30;
+  const MIN_FLIGHT = 600; // Shortest movement of the map, in milliseconds.
   const ANCHOR_GAP = 14; // Gap between a box and its cursor or stop.
   const LABEL_FONT = "Noto Sans Regular"; // Font of the base map.
   const FONT_TIMEOUT = 5000; // Longest wait for the fonts, in milliseconds.
@@ -918,12 +923,44 @@
     return area;
   }
 
+  /**
+   * Fly to a place: gently if it is near, and not at all if the picture would
+   * hardly change.
+   */
+  function flyTo({ center, zoom }) {
+    const { clientWidth: width, clientHeight: height } = mapElement;
+    const scale = 2 ** (zoom - map.getZoom());
+    const distance = map.project(center).dist(map.project(map.getCenter()));
+    // The corners of the map move the most.
+    const corner = Math.hypot(width, height) / 2;
+    const shift = distance + Math.abs(scale - 1) * corner;
+    if (shift < MIN_SHIFT) {
+      map.stop(); // An earlier flight may still be on its way elsewhere.
+      return;
+    }
+    // Usual duration in MapLibre, from the length of the optimal path by van
+    // Wijk and Nuij, "Smooth and efficient zooming and panning" (IEEE InfoVis
+    // 2003). It gets close to zero for short distances.
+    const curve = 1.42;
+    const speed = 1.2;
+    const start = Math.max(width, height);
+    const end = start / scale;
+    const squares = (end - start) ** 2 + (curve ** 2 * distance) ** 2;
+    const length = Math.acosh(1 + squares / (2 * start * end)) / curve;
+    const duration = Math.max(MIN_FLIGHT, (1000 * length) / speed);
+    map.flyTo({ center, zoom, curve, duration });
+  }
+
   /** Bring a stop or a whole route into view. */
   function show({ stop, route }) {
     if (stop === undefined) {
-      map.fitBounds(routeBounds(route), { padding: 40, maxZoom: 15 });
+      const camera = map.cameraForBounds(routeBounds(route), {
+        padding: ROUTE_PADDING,
+        maxZoom: 15,
+      });
+      if (camera) flyTo(camera);
     } else {
-      map.flyTo({
+      flyTo({
         center: stops[stop].position,
         zoom: Math.max(map.getZoom(), 15),
       });
