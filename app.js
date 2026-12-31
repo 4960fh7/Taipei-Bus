@@ -104,7 +104,7 @@
 
   // Lines need more contrast than the labels in the boxes.
   const LINE_COLORS = {
-    "": "#52627f",
+    "": "#8b9099",
     trunk: "#111",
     local: "#6abf4b",
     commuter: "#ee6fa4",
