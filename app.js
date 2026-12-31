@@ -204,7 +204,30 @@
     map.setGlyphs(phoneFonts.matches ? null : servedGlyphs);
   }
 
+  /** Hide the bus stops of the base map, which the dots already show. */
+  function hideBaseStops() {
+    for (const layer of map.getStyle().layers) {
+      if (layer["source-layer"] !== "poi") continue;
+      const isOther = ["!=", ["get", "class"], "bus"];
+      const { filter } = layer;
+      map.setFilter(layer.id, filter ? ["all", filter, isOther] : isOther);
+    }
+  }
+
+  /** Make the road numbers light blue, unlike the labels of the stops. */
+  function colorRoadNumbers() {
+    const id = "highway-shield-non-us";
+    if (!map.getLayer(id)) return;
+    addBoxImage("road-number", "#d3ebfb", "#6daedb");
+    map.setLayoutProperty(id, "icon-image", "road-number");
+    map.setLayoutProperty(id, "icon-text-fit", "both");
+    map.setLayoutProperty(id, "icon-text-fit-padding", [1, 4, 1, 4]);
+    map.setPaintProperty(id, "text-color", "#14567f");
+  }
+
   map.once("style.load", () => {
+    hideBaseStops();
+    colorRoadNumbers();
     servedGlyphs = map.getGlyphs();
     if (phoneFonts.matches) updateMapFonts();
   });
@@ -278,8 +301,8 @@
     drawSelection(); // Something may have been selected while loading.
   });
 
-  /** Draw a white rounded rectangle that stretches around the label text. */
-  function createLabelImage() {
+  /** Add a rounded rectangle that stretches around the text on it. */
+  function addBoxImage(id, fill, border) {
     const size = 24;
     const corner = 8;
     const canvas = document.createElement("canvas");
@@ -288,22 +311,22 @@
     const context = canvas.getContext("2d");
     context.beginPath();
     context.roundRect(1, 1, size - 2, size - 2, corner - 1);
-    context.fillStyle = "#fff";
+    context.fillStyle = fill;
     context.fill();
-    context.strokeStyle = "#9aa7bf";
+    context.strokeStyle = border;
     context.lineWidth = 1.5;
     context.stroke();
-    return context.getImageData(0, 0, size, size);
-  }
-
-  /** Add the names of the stops. Their places come from updateLabels. */
-  function addLabels() {
-    const middle = [[8, 16]]; // The part without the rounded corners.
-    map.addImage("label", createLabelImage(), {
+    const middle = [[corner, size - corner]]; // Without the rounded corners.
+    map.addImage(id, context.getImageData(0, 0, size, size), {
       pixelRatio: 2,
       stretchX: middle,
       stretchY: middle,
     });
+  }
+
+  /** Add the names of the stops. Their places come from updateLabels. */
+  function addLabels() {
+    addBoxImage("label", "#fff", "#9aa7bf");
     map.addLayer({
       id: "labels",
       type: "symbol",
