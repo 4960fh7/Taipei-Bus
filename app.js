@@ -256,6 +256,31 @@
     }
   }
 
+  /** Show the names on the base map only in Chinese, without the English. */
+  function useChineseNames() {
+    const areas = new Set(["place", "water_name", "waterway"]);
+    const chinese = [
+      ["get", "name:zh-Hant"],
+      ["get", "name:zh"],
+    ];
+    for (const layer of map.getStyle().layers) {
+      const text = JSON.stringify(layer.layout?.["text-field"] ?? "");
+      if (!text.includes("name:latin")) continue; // Such as road numbers.
+      // "name:nonlatin" is `name` without any Latin letters. That removes the
+      // second language of places, but would also shorten names like "OK超商".
+      const local = areas.has(layer["source-layer"])
+        ? ["coalesce", ["get", "name:zh-Hant"], ["get", "name:nonlatin"]]
+        : ["get", "name"];
+      map.setLayoutProperty(layer.id, "text-field", [
+        "case",
+        ["has", "name:nonlatin"],
+        local,
+        // Some brands only have an English name.
+        ["coalesce", ...chinese, ["get", "name"]],
+      ]);
+    }
+  }
+
   /** Make the road numbers light blue, unlike the labels of the stops. */
   function colorRoadNumbers() {
     const id = "highway-shield-non-us";
@@ -269,6 +294,7 @@
 
   map.once("style.load", () => {
     hideBaseStops();
+    useChineseNames();
     colorRoadNumbers();
     servedGlyphs = map.getGlyphs();
     if (phoneFonts.matches) updateMapFonts();
