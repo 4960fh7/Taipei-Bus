@@ -11,6 +11,9 @@ k pieces nearby takes O(n k) time to match, plus O(k^2) for the best sequence
 of pieces. Gaps in it, such as tunnels that the shapes of the routes only show
 roughly, are closed by Dijkstra's algorithm (1959).
 
+Some fare sections end on a bridge without any stop. Such bridges are found by
+their distance alone.
+
 All positions are in metres.
 """
 
@@ -41,6 +44,8 @@ HIDDEN_RAMP_COST = 1000.0
 MOTORWAY_STOP_COST = 500.0
 CHANGE_COST = 300.0  # At most, for changing between nearby expressways.
 CHANGE_STEPS = 40  # Points of the way between them.
+BRIDGE_REACH = 30.0  # Between a bridge and the shape of the route.
+MAX_BRIDGE_GAP = 3  # Points that may be farther away.
 MAX_GAP = 3000.0  # In the matching pieces, along the road.
 GAP_ERROR = 0.25  # Difference between the lengths of road and route there.
 GAP_SLACK = 100.0
@@ -109,6 +114,14 @@ def name_expressway(tags: dict[str, str]) -> str:
     return ""
 
 
+def name_bridges(tags: dict[str, str]) -> set[str]:
+    """Return the names of the bridge that an OSM way is on, if any."""
+    names = {tags.get("bridge:name", "")}
+    if "bridge" in tags:
+        names.add(tags.get("name", ""))
+    return {name for name in names if name.endswith("橋")}
+
+
 class ExpresswayMap:
     """Finds the expressways on the way of a bus."""
 
@@ -127,6 +140,7 @@ class ExpresswayMap:
         self._by_start: dict[Position, list[int]] = defaultdict(list)
         self._index = Index()  # Of the samples.
         self._known: dict[tuple[Position, ...], list[str]] = {}
+        self._bridges: dict[str, Index] = defaultdict(Index)
         arriving: set[Position] = set()
         leaving: set[Position] = set()
         nodes: set[Position] = set()
@@ -137,6 +151,9 @@ class ExpresswayMap:
                 (lon * metres_per_lon, lat * metres_per_lat)
                 for lon, lat in line
             ]
+            for bridge in name_bridges(tags):
+                for i, sample in enumerate(divide(flat)):
+                    self._bridges[bridge].add(sample, (0, i))
             if not name and tags["highway"] not in FAST_TYPES:
                 crossings.update(flat)
                 continue
@@ -265,6 +282,24 @@ class ExpresswayMap:
         if key not in self._known:
             self._known[key] = self._find(way)
         return self._known[key]
+
+    def find_bridge(self, way: Line, name: str) -> range:
+        """Return the longest part of a way that is on a bridge.
+
+        Takes O(n k) time for n points with k samples of the bridge nearby.
+        """
+        best = range(0)
+        if name not in self._bridges:
+            return best
+        start = last = -1
+        for i, point in enumerate(way):
+            if not any(self._bridges[name].near(point, BRIDGE_REACH)):
+                continue
+            if start < 0 or i - last > MAX_BRIDGE_GAP:
+                start = i
+            last = i
+            best = max(best, range(start, i + 1), key=len)
+        return best
 
     def _find(self, way: Line) -> list[str]:
         """Do what ``find`` promises."""

@@ -2,13 +2,15 @@
  * Line diagrams: layout and drawing.
  *
  * A diagram comes from scripts/diagrams.py as [title, names, roads used, road
- * of every stop, services]. A service is [route, label, variant, trips], and a
- * trip starts with 1 if it runs forwards, or else 0, followed by its stops:
- * twice the index, plus 1 if the buses stop there. All trips have the stops in
- * ascending order, so they form a directed acyclic graph. A stop whose road is
- * -1 is a virtual one: it tells which expressways the buses take there. Where
- * the road is -2 or -3, there is no stop at all, but both sides of a loop meet
- * at the right or left end of the line.
+ * of every stop, services]. A service is [route, label, variant, trips, ends,
+ * buffer]; the last two are the indices of the stops where it starts or ends,
+ * and of those between two fare sections (see scripts/marks.py). A trip starts
+ * with 1 if it runs forwards, or else 0, followed by its stops: twice the
+ * index, plus 1 if the buses stop there. All trips have the stops in ascending
+ * order, so they form a directed acyclic graph. A stop whose road is -1 is a
+ * virtual one: it tells which expressways the buses take there. Where the road
+ * is -2 or -3, there is no stop at all, but both sides of a loop meet at the
+ * right or left end of the line.
  *
  * The first service is the main line. Its outbound way is the topmost line, or
  * the leftmost one on phones, unless other lines cross less if some of them are
@@ -54,6 +56,7 @@
   const MAX_ORDERED = 20; // More lines than that keep the usual order.
   const DASH = 8;
   const DASH_GAP = 5;
+  const MARK_TITLES = { end: "起迄點", buffer: "分段點或緩衝區" };
   const SVG = "http://www.w3.org/2000/svg";
 
   /** Break long names, before the bracket if there is one. */
@@ -737,6 +740,37 @@
   }
 
   /**
+   * Find the ends and the stops between two fare sections, which have their own
+   * colours.
+   *
+   * If several services are shown, the first one that marks a stop decides, so
+   * the main line comes first. A service that has buffer zones itself also
+   * decides where there are none among its stops.
+   *
+   * @param {object[]} services
+   * @param {number|null} selected Only service to show, if any.
+   * @returns {Map<number, string>} "end" or "buffer" by stop.
+   */
+  function findMarks(services, selected) {
+    const marks = new Map();
+    const settled = new Set(); // Stops whose zones are known already.
+    const shown = selected === null ? services : [services[selected]];
+    for (const [, , , trips, ends, buffer] of shown) {
+      for (const node of buffer) {
+        if (!marks.has(node) && !settled.has(node)) marks.set(node, "buffer");
+      }
+      for (const node of ends) {
+        if (!marks.has(node)) marks.set(node, "end");
+      }
+      if (buffer.length === 0) continue;
+      for (const [, ...codes] of trips) {
+        for (const code of codes) if (code & 1) settled.add(code >> 1);
+      }
+    }
+    return marks;
+  }
+
+  /**
    * Draw a diagram.
    *
    * @param {object} layout Result of layOut.
@@ -982,6 +1016,7 @@
       label.classList.toggle("faded", !isUsed);
     }
 
+    const marks = findMarks(services, selected);
     const times = [];
     along.forEach((at, node) => {
       if (turns[node] !== 0) return;
@@ -991,6 +1026,8 @@
       const group = directions.size > 0 ? normal : faded;
       const name = entry[1][node];
       const isFound = isMarked(name);
+      const mark = marks.get(node);
+      const kind = mark === undefined ? "" : ` ${mark}`;
       if (isFound) {
         group.append(
           createShape("circle", { class: "found", cx: x, cy: y, r: DOT + 5 }),
@@ -999,7 +1036,9 @@
       if (isVirtual(node)) {
         // No bus stops here, so there is only the direction, if it matters.
         if (directions.size === 1) {
-          group.append(createArrow(at, level, [...directions][0]));
+          const arrow = createArrow(at, level, [...directions][0]);
+          arrow.classList.toggle("buffer", mark === "buffer");
+          group.append(arrow);
         }
       } else if (directions.size === 1) {
         const [forward] = directions;
@@ -1010,16 +1049,19 @@
           position(at - 0.75 * tip, level + DOT + 1.5),
         ];
         group.append(
-          createShape("polygon", { class: "stop", points: points.join(" ") }),
+          createShape("polygon", {
+            class: `stop${kind}`, points: points.join(" "),
+          }),
         );
       } else {
         group.append(
-          createShape("circle", { class: "stop", cx: x, cy: y, r: DOT }),
+          createShape("circle", { class: `stop${kind}`, cx: x, cy: y, r: DOT }),
         );
       }
       const room = layout.isLive && !isVertical ? TIMES_ACROSS : 0;
       const place = position(at, level + NAME_GAP + room);
-      const label = addText("name", null, place);
+      const label = addText(`name${kind}`, null, place);
+      if (mark !== undefined) label.title = MARK_TITLES[mark];
       const lines = document.createElement("span");
       for (const part of layout.lines[node]) {
         const line = document.createElement("span");

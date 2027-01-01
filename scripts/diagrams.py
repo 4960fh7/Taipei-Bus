@@ -14,7 +14,8 @@ into a common order of stops:
 3. Elsewhere the trips have different nodes, and the diagram branches.
 4. Between two stops, a bus may be on expressways. These get a node of their
    own, a virtual stop named after the roads. Buses there do not pass the stops
-   on the streets below or beside them.
+   on the streets below or beside them. Bridges where a fare section ends also
+   get one.
 5. Where the buses run around some blocks at an end of the line, a turning
    point without a name connects both sides of that loop. Where the source does
    not show that, the stops on the loop are given (see ``complete_loop``).
@@ -110,6 +111,8 @@ class Service:
     # Name of the stop where a circular line starts and ends, if it is to be
     # drawn as a ring.
     start: str = ""
+    # Bridges that are worth a virtual stop.
+    bridges: frozenset[str] = frozenset()
 
 
 def family_of(route: str) -> str:
@@ -140,6 +143,8 @@ class Trip:
     silent: set[int] = field(default_factory=set)
     # Expressway at every point, or "".
     roads: list[str] = field(default_factory=list)
+    # Those of the roads that are bridges.
+    bridges: frozenset[str] = frozenset()
     # Whether the last stops of the buses are in a trip of their own, and
     # whether this is that trip. See ``split_overlap``.
     is_cut: bool = False
@@ -174,6 +179,7 @@ class Trip:
             [last - spot for spot in reversed(self.spots)],
             {final - i for i in self.silent},
             self.roads[::-1],
+            self.bridges,
             self.is_cut,
             self.is_rest,
             self.loop,
@@ -190,6 +196,7 @@ class Trip:
             self.points[start : end + 1],
             [spot - start for spot in self.spots[first : last + 1]],
             roads=self.roads[start : end + 1],
+            bridges=self.bridges,
         )
 
     def extend(self, other: Trip) -> Trip:
@@ -203,6 +210,7 @@ class Trip:
             self.points + other.points,
             self.spots + [start + spot for spot in other.spots],
             roads=self.roads + other.roads,
+            bridges=self.bridges,
         )
 
     def find_stretch(self, stop: int) -> range:
@@ -255,13 +263,20 @@ class Trip:
                     < NEARLY_SAME_ROAD
                 ):
                     cuts.append(nearest)
-            bounds = [stretch.start, *sorted(cuts), stretch.stop]
+            cuts += [
+                k
+                for k in stretch[1:]
+                if self.roads[k - 1] != self.roads[k]
+                and not self.bridges.isdisjoint(self.roads[k - 1 : k + 1])
+            ]
+            bounds = [stretch.start, *sorted(set(cuts)), stretch.stop]
             for start, end in zip(bounds, bounds[1:]):
                 roads = self.roads[start:end]
                 names = tuple(
                     name
                     for name in dict.fromkeys(roads)
-                    if name and roads.count(name) >= MIN_ON_ROAD
+                    if name in self.bridges
+                    or (name and roads.count(name) >= MIN_ON_ROAD)
                 )
                 if names:
                     spot = (start + end) // 2
@@ -276,6 +291,7 @@ class Trip:
             spots,
             silent,
             self.roads,
+            self.bridges,
             self.is_cut,
             self.is_rest,
             self.loop,
@@ -1114,6 +1130,7 @@ def complete_loop(
         points,
         [spot + offset for spot in back.spots[count:]],
         roads=roads,
+        bridges=back.bridges,
         loop=back.loop,  # There may be another loop at the other end.
     )
     return replace(there, loop=loop), rest
@@ -1226,6 +1243,10 @@ def create_trips(
                 roads = expressways.find(trip.points[start : end + 1])
                 if roads:
                     trip.roads[start : end + 1] = roads
+            for name in service.bridges:
+                for i in expressways.find_bridge(trip.points, name):
+                    trip.roads[i] = name
+            trip.bridges = service.bridges
             # Makes the indices again.
             trips[direction] = replace(trip)
         result.append(trips)

@@ -1,6 +1,8 @@
 /* Page with the line diagrams of all routes. */
 
 #diagrams {
+  --end: #d0021b;
+  --buffer: #0a5fe0;
   position: relative;
   flex: 1;
   min-height: 0;
@@ -51,6 +53,34 @@
   color: #8f4005;
   font: 700 13px var(--font);
   cursor: pointer;
+}
+
+/* What the colours of the stops mean. */
+#legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin: 0;
+  padding: 12px 24px 0;
+  font-size: 13px;
+}
+
+#legend span::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: currentcolor;
+}
+
+#legend .end {
+  color: var(--end);
+}
+
+#legend .buffer {
+  color: var(--buffer);
 }
 
 .diagram {
@@ -204,6 +234,18 @@
   stroke-linejoin: round;
 }
 
+.drawing .stop.end {
+  fill: var(--end);
+}
+
+.drawing .stop.buffer {
+  fill: var(--buffer);
+}
+
+.drawing .arrow.buffer {
+  stroke: var(--buffer);
+}
+
 .drawing .found {
   fill: #ff7a00;
 }
@@ -248,7 +290,17 @@
   color: #6b7488;
 }
 
-.drawing .marked {
+/* Where a route starts or ends, and between two fare sections. */
+.drawing .name.end {
+  color: var(--end);
+  font-weight: 700;
+}
+
+.drawing .name.buffer {
+  color: var(--buffer);
+}
+
+.drawing .name.marked {
   color: #b4540a;
   font-weight: 700;
 }

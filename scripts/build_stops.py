@@ -11,9 +11,9 @@ to stops by ID; ``data/stop-ids.js`` tells which ID belongs to which stop, and
 which stops the variants of a route have, as the buses only name their variant.
 Fares and timetables are summed up in ``data/info.js``, see ``route_info.py``.
 The page with the line diagrams reads ``data/diagrams.js``, and the stop IDs in
-``data/diagram-ids.js`` for the arrival times, see ``diagrams.py``. The names
-of the roads come from OpenStreetMap, see ``road_names.py`` and
-``expressways.py``.
+``data/diagram-ids.js`` for the arrival times, see ``diagrams.py``. Its ends
+and fare sections are found in ``marks.py``. The names of the roads come from
+OpenStreetMap, see ``road_names.py`` and ``expressways.py``.
 
 Let S be the number of stops, P the number of path details and R the number
 of routes. Merging the stops takes O(S log S + P + R log R) time and
@@ -44,8 +44,9 @@ from diagrams import (
     group_services,
 )
 from expressways import ExpresswayMap
+from marks import find_bridges, mark_services
 from road_names import RoadMap, Way, fetch_roads, read_address
-from route_info import describe_route, read_schedules
+from route_info import NONE, UNKNOWN, describe_route, read_schedules
 from variant_labels import (
     MIN_STOPS,
     describe_service,
@@ -808,11 +809,24 @@ def build_diagrams(
     lists: dict[int, list[list[Any]]],
     shapes: list[list[list[str]]],
     roads: list[Way],
+    termini: list[tuple[str, str]],
+    buffers: list[str],
 ) -> tuple[list[list[Any]], list[list[list[list[int]]]]]:
-    """Return the line diagrams and their stop IDs (see ``diagrams``)."""
-    groups = group_services(
-        routes, collect_services(tables, routes, lists, shapes)
-    )
+    """Return the line diagrams and their stop IDs (see ``diagrams``).
+
+    Every service also gets its ends and the stops in the buffer zones (see
+    ``marks``). ``termini`` and ``buffers`` belong to the routes.
+    """
+    all_services = collect_services(tables, routes, lists, shapes)
+    names: dict[int, set[str]] = defaultdict(set)
+    for service in all_services:
+        for stops, _ in service.ways.values():
+            names[service.route].update(stop.name for stop in stops)
+    for service in all_services:
+        service.bridges = find_bridges(
+            buffers[service.route], names[service.route]
+        )
+    groups = group_services(routes, all_services)
     with ProcessPoolExecutor(
         initializer=start_worker, initargs=(roads,)
     ) as executor:
@@ -825,6 +839,9 @@ def build_diagrams(
     entries, stop_ids = [], []
     for (title, services), diagram in zip(groups, diagrams):
         entry, ids = describe_diagram(title, services, diagram, road_map)
+        marks = mark_services(entry[1], services, diagram, termini, buffers)
+        for service, own in zip(entry[4], marks):
+            service += own
         entries.append(entry)
         stop_ids.append(ids)
     return entries, stop_ids
@@ -1010,8 +1027,17 @@ def main() -> None:
     )
     data["varied"] = sorted(lists)  # Indices of the routes with variants.
     info = build_route_info(tables, data["routes"], lists)
+    buffers = [
+        "" if buffer in (NONE, UNKNOWN) else buffer for _, buffer, *_ in info
+    ]
     diagrams, diagram_ids = build_diagrams(
-        tables, data["routes"], lists, shapes, roads
+        tables,
+        data["routes"],
+        lists,
+        shapes,
+        roads,
+        data["termini"],
+        buffers,
     )
     # The page loads some files later and has to get the matching ones.
     content = json.dumps(
