@@ -131,6 +131,48 @@
     return [...routeOptions, ...stopOptions];
   }
 
+  /**
+   * What the search for an end of a connection offers: stops, where those of
+   * the same name next to each other count as one. The planner walks to the
+   * others by itself.
+   *
+   * @param {{ position: number[], stations: object[] }[]} stops
+   * @param {(a: number[], b: number[]) => number} distanceBetween In metres.
+   * @param {number} reach Largest distance between two of these stops.
+   */
+  function createPlaceOptions(stops, distanceBetween, reach) {
+    const byName = new Map(); // Name -> groups of options.
+    for (const option of createOptions(stops, 0)) {
+      if (option.type !== "stop") continue;
+      const isNear = (other) =>
+        distanceBetween(
+          stops[option.stop].position,
+          stops[other.stop].position,
+        ) <= reach;
+      const groups = byName.get(option.name) ?? [];
+      const joined = groups.filter((group) => group.some(isNear));
+      const rest = groups.filter((group) => !joined.includes(group));
+      byName.set(option.name, [...rest, [...joined.flat(), option]]);
+    }
+    return [...byName.values()].flat().map((group) => {
+      // The stop in the middle stands for all of them.
+      const spread = ({ stop }) =>
+        group.reduce(
+          (sum, other) =>
+            sum +
+            distanceBetween(stops[stop].position, stops[other.stop].position),
+          0,
+        );
+      const { name, stop } = group.reduce((best, option) =>
+        spread(option) < spread(best) ? option : best,
+      );
+      const served = new Map(
+        group.flatMap((option) => option.served).map((s) => [s.route, s]),
+      );
+      return { type: "stop", name, label: name, stop, served: [...served.values()] };
+    });
+  }
+
   /** Content of a suggestion. */
   function renderOption(option) {
     if (option.type === "route") {
@@ -151,6 +193,7 @@
     createRouteList,
     describeArrival,
     createOptions,
+    createPlaceOptions,
     renderOption,
   };
 })();

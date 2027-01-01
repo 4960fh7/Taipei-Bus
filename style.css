@@ -238,25 +238,25 @@ h1 {
   list-style: none;
 }
 
-#options[hidden] {
+:is(#options, .options)[hidden] {
   display: none;
 }
 
-#options > li {
+:is(#options, .options) > li {
   padding: 8px 10px;
   border-radius: 6px;
   cursor: pointer;
 }
 
-#options > li[aria-selected="true"] {
+:is(#options, .options) > li[aria-selected="true"] {
   background: #dfe8f8;
 }
 
-#options > li:hover {
+:is(#options, .options) > li:hover {
   background: #ffe3e3;
 }
 
-#options strong {
+:is(#options, .options) strong {
   display: block;
   margin-bottom: 5px;
   font-size: 15px;
@@ -264,17 +264,18 @@ h1 {
 }
 
 /* One line of routes; those that do not fit wrap out of sight. */
-#options .routes {
+:is(#options, .options) .routes {
   height: 23px;
   overflow: hidden;
 }
 
-#options > li > .route {
+:is(#options, .options) > li > .route {
   display: inline-block;
   font-size: 15px;
 }
 
 #map {
+  isolation: isolate; /* Its controls stay below the boxes. */
   flex: 1;
   min-height: 0;
   background: #f8f4f0; /* Background colour of the OSM Bright style. */
@@ -758,23 +759,83 @@ h1 {
   align-items: center;
 }
 
-#planner dl {
+#planner .rows {
   display: grid;
   flex: 1;
-  grid-template-columns: max-content 1fr;
-  gap: 2px 10px;
+  gap: 6px;
   min-width: 0;
-  margin: 0;
 }
 
-#planner dt,
+#planner .end {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  color: #66718a;
+  white-space: nowrap;
+}
+
+#planner .end input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #9db0d3;
+  border-radius: 6px;
+  background: #fff;
+  color: var(--ink);
+  font: 16px var(--font); /* Smaller text makes iOS zoom in on focus. */
+  cursor: text;
+  user-select: text; /* Safari does not accept text otherwise. */
+}
+
+#planner .end input::placeholder {
+  color: #66718a;
+  font-size: 14px;
+  opacity: 1;
+}
+
+#planner .end input:focus-visible {
+  outline: 2.5px solid #ff7a00;
+}
+
+/* Part of the box, which would cut off a list that floats. */
+#planner .options {
+  max-height: min(300px, 38vh);
+  margin: 8px 0 0;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid #dfe4ee;
+  border-radius: 8px;
+  list-style: none;
+}
+
 #planner .hint,
 #planner .walk {
   color: #66718a;
 }
 
-#planner dd {
-  margin: 0;
+#plan-button {
+  height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(23 35 59 / 25%), 0 4px 14px rgb(23 35 59 / 18%);
+  color: var(--brand);
+  font: 700 15px var(--font);
+  cursor: pointer;
+}
+
+#plan-button[hidden] {
+  display: none;
+}
+
+#plan-button:hover {
+  background: #dfe8f8;
+}
+
+#plan-button:focus-visible {
+  outline: 3px solid #ff7a00;
 }
 
 #planner .swap {
@@ -860,4 +921,72 @@ h1 {
 
 #planner .through {
   color: #66718a;
+}
+
+/* Which connections to look for. */
+#planner .choice {
+  margin-top: 10px;
+  display: flex;
+  gap: 4px;
+}
+
+#planner .ends + .choice {
+  margin-top: 10px;
+}
+
+#planner .choice button {
+  flex: 1;
+  padding: 4px 8px;
+  border: 1px solid #9db0d3;
+  border-radius: 6px;
+  background: #fff;
+  color: var(--brand);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+#planner .choice button[aria-pressed="true"] {
+  border-color: var(--brand);
+  background: var(--brand);
+  color: #fff;
+}
+
+#planner .radius-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-top: 8px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+#planner .radius-row[hidden] {
+  display: none;
+}
+
+#planner .radius-row input {
+  flex: 1;
+  min-width: 0;
+  height: 28px; /* Easy to hit with a finger. */
+  margin: 0;
+  accent-color: var(--brand);
+  cursor: pointer;
+}
+
+#planner .distance {
+  min-width: 118px; /* The slider keeps its length. */
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+#spot p {
+  margin: 0;
+  color: #66718a;
+  font-size: 13px;
+}
+
+#planner .count {
+  margin: 10px 0 0;
+  font-weight: 700;
 }

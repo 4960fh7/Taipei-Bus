@@ -8,6 +8,7 @@
     createRoute,
     createRouteList,
     createOptions,
+    createPlaceOptions,
     renderOption,
   } = window.busPage;
   const shapes = window.BUS_SHAPES;
@@ -98,6 +99,7 @@
   ];
   const WALK_COLOR = "#4b566d"; // Of the walks in a connection.
   const REST_OPACITY = 0.5; // Of a route after its terminus, see findRest.
+  const SAME_PLACE = 400; // Metres between stops of one name, for the planner.
   const JOINED_ENDS = 700; // Metres between the ends of both directions there.
   const MIN_REST = 2; // A single stop is just a turn around some blocks.
   const OTHER_ROAD = 150; // Metres from a stop to the way there.
@@ -141,6 +143,8 @@
   const pinnedBox = document.getElementById("pinned"); // Stays on a click.
   const routeBox = document.getElementById("selected-route");
   const planBox = document.getElementById("planner");
+  const planButton = document.getElementById("plan-button");
+  const spotBox = document.getElementById("spot"); // At no stop in particular.
 
   const bounds = stops.reduce(
     (box, { position }) => box.extend(position),
@@ -183,12 +187,17 @@
     mapElement.classList.add("ready");
   }
 
-  function toPoint(index) {
+  /** Position of a stop, or of any other place, given as { position }. */
+  function positionOf(place) {
+    return typeof place === "number" ? stops[place].position : place.position;
+  }
+
+  function toPoint(place) {
     return {
       type: "Feature",
-      id: index,
+      id: typeof place === "number" ? place : undefined,
       properties: {},
-      geometry: { type: "Point", coordinates: stops[index].position },
+      geometry: { type: "Point", coordinates: positionOf(place) },
     };
   }
 
@@ -293,9 +302,32 @@
       "active",
       "marked-stops",
       "preview-route",
+      "circles",
     ]) {
       map.addSource(id, { type: "geojson", data: toCollection([]) });
     }
+    map.addLayer(
+      {
+        id: "circles",
+        type: "fill",
+        source: "circles",
+        paint: { "fill-color": MARK_COLOR, "fill-opacity": 0.08 },
+      },
+      firstLabel,
+    );
+    map.addLayer(
+      {
+        id: "circle-edges",
+        type: "line",
+        source: "circles",
+        paint: {
+          "line-color": MARK_COLOR,
+          "line-width": 1.5,
+          "line-dasharray": [3, 2],
+        },
+      },
+      firstLabel,
+    );
     // Lines pass under the dots, except in the overview, where the dense dots
     // would hide them.
     addLines("shapes-near", { minzoom: LINES_BELOW_DOTS }, firstLabel);
@@ -342,6 +374,7 @@
       source: "marked-stops",
       paint: dotPaint(MARK_COLOR, 2.5),
     });
+    updateCircles();
     drawSelection(); // Something may have been selected while loading.
   });
 
@@ -680,6 +713,7 @@
   // from the box of that stop.
   let selectedRoute = null;
   let suggested = null; // Stop pointed at in the suggestions.
+  let spot = null; // Place that is not a stop, as { position, name }.
 
   // Boxes moved by the user -> their position in the window.
   const draggedTo = new Map();
@@ -710,8 +744,10 @@
       if (index === null) ring.remove();
       else ring.setLngLat(stops[index].position).addTo(map);
     }
-    const marked = [...marks.map(([, index]) => index), planned.from, planned.to]
-      .filter((i) => i !== null);
+    const places = marks.map(([, index]) => index);
+    const marked = [...places, planned.from, planned.to, spot].filter(
+      (place) => place !== null,
+    );
     map
       .getSource("marked-stops")
       ?.setData(toCollection(marked.map(toPoint)));
@@ -1253,12 +1289,15 @@
   // Connection between two stops, see planner.js. It is drawn while neither a
   // stop nor a route is selected.
   const planned = {
+    isOpen: false,
     from: null,
     to: null,
     status: "",
     journeys: [],
     selected: 0,
     time: 0,
+    mode: "fastest", // Or "direct": all routes between two circles.
+    radius: 500, // Of these circles, in metres.
   };
   let network = null;
   let loadingNetwork = null; // Promise.
@@ -1318,7 +1357,7 @@
       ];
       return toFeature(route, [parts.flat()], 1);
     }
-    const line = leg.stops.map((stop) => stops[stop].position);
+    const line = leg.stops.map(positionOf);
     return {
       type: "Feature",
       properties: { color: WALK_COLOR, opacity: 1 },
@@ -1326,9 +1365,57 @@
     };
   }
 
-  const renderPlan = window.createPlanBox({
+  /** Show how far the user wants to walk for a direct bus. */
+  function updateCircles() {
+    const { from, to, mode, radius } = planned;
+    const centres = mode === "direct" ? [from, to] : [];
+    const features = centres
+      .filter((stop) => stop !== null)
+      .map((stop) => {
+        const [lon, lat] = positionOf(stop);
+        const ring = Array.from({ length: 65 }, (_, i) => {
+          const angle = (i / 32) * Math.PI;
+          return [
+            lon + (radius * Math.cos(angle)) / METRES_PER_LON,
+            lat + (radius * Math.sin(angle)) / METRES_PER_LAT,
+          ];
+        });
+        return {
+          type: "Feature",
+          geometry: { type: "Polygon", coordinates: [ring] },
+        };
+      });
+    map.getSource("circles")?.setData(toCollection(features));
+  }
+
+  /** Name of a stop, or of the stop next to another place. */
+  function namePlace(place) {
+    if (typeof place !== "number") return place.name;
+    return stops[place].stations.map(({ name }) => name).join("／");
+  }
+
+  let radiusFrame = 0;
+  const { render: renderPlan, fields: planFields } = window.createPlanBox({
     box: planBox,
-    nameOf: (stop) => stops[stop].stations.map(({ name }) => name).join("／"),
+    // A bus may come, but too early to walk there or not as far as needed.
+    describeStatus: (code) =>
+      code >= 0 && code !== null ? "暫無可搭班次" : describeArrival(code).text,
+    nameOf: namePlace,
+    walkingTime: window.busPlanner.walkingTime,
+    onClear(end) {
+      Object.assign(planned, { [end]: null, journeys: [], status: "" });
+      showPlan();
+      updateMarks();
+    },
+    onRadius(metres) {
+      planned.radius = metres;
+      updateCircles();
+      cancelAnimationFrame(radiusFrame);
+      radiusFrame = requestAnimationFrame(() => {
+        if (pinned !== null || selectedRoute !== null) select({});
+        updatePlan({ isSteady: true });
+      });
+    },
     createRoute,
   });
 
@@ -1372,15 +1459,20 @@
       return live.state === "error" ? "無法載入資料，稍後會再試" : "搜尋中⋯";
     }
     planned.time = Date.now();
-    planned.journeys = window.busPlanner.plan(network, from, to, (id) =>
-      live.getArrival([id]),
-    );
-    return planned.journeys.length > 0
-      ? ""
+    const getSeconds = (id) => live.getArrival([id]);
+    const { mode, radius } = planned;
+    planned.journeys =
+      mode === "direct"
+        ? window.busPlanner.findDirect(network, from, to, radius, getSeconds)
+        : window.busPlanner.plan(network, from, to, getSeconds);
+    if (planned.journeys.length > 0) return "";
+    return mode === "direct"
+      ? "沒有一班車可以直達，可以試試更大的半徑"
       : "找不到現在出發、轉乘兩次以內的路線";
   }
 
-  function updatePlan() {
+  /** With `isSteady`, the map does not move to the results. */
+  function updatePlan({ isSteady = false } = {}) {
     if (planned.from === null && planned.to === null) return;
     const hadJourneys = planned.journeys.length > 0;
     const key = planned.journeys[planned.selected]?.key;
@@ -1388,12 +1480,14 @@
     const index = planned.journeys.findIndex((journey) => journey.key === key);
     planned.selected = Math.max(0, index); // The bus may have left.
     showPlan();
-    if (!hadJourneys) showJourney();
+    if (!hadJourneys && !isSteady) showJourney();
   }
 
   function showPlan() {
     renderPlan(planned);
+    planButton.hidden = planned.isOpen;
     placePlanBox();
+    updateCircles();
     if (selectedRoute === null && pinned === null) drawSelection();
   }
 
@@ -1425,6 +1519,7 @@
   }
 
   function choosePlanEnd(end, stop) {
+    planned.isOpen = true;
     planned[end] = stop;
     planned.journeys = [];
     if (!live.isOn) live.toggle(); // Needs the arrival times.
@@ -1432,10 +1527,48 @@
     updatePlan();
   }
 
+  /** Offer to use any place on the map as an end, or stop doing so. */
+  function setSpot(position) {
+    if (spot === null && position === null) return;
+    spot = null;
+    spotBox.hidden = position === null;
+    if (position !== null) {
+      const distances = stops.map((stop) =>
+        distanceBetween(stop.position, position),
+      );
+      const metres = Math.min(...distances);
+      const nearest = namePlace(distances.indexOf(metres));
+      spot = { position, name: `${nearest}附近` };
+      const heading = document.createElement("h2");
+      heading.textContent = "這個位置";
+      const note = document.createElement("p");
+      note.textContent = `最近的站牌：${nearest}（${Math.round(metres)} 公尺）`;
+      spotBox.replaceChildren(heading, note, createPlanButtons());
+      placeSpot();
+    }
+    updateMarks();
+  }
+
+  function placeSpot() {
+    if (spot === null) return;
+    const point = map.project(spot.position);
+    const { clientWidth, clientHeight } = mapElement;
+    spotBox.hidden =
+      point.x < 0 || point.x > clientWidth ||
+      point.y < 0 || point.y > clientHeight;
+    if (!spotBox.hidden) placeBox(spotBox, point);
+  }
+
+  spotBox.addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (button) choosePlanEnd(button.dataset.end, spot);
+  });
+
   planBox.addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (!button) return;
-    const { action, index } = button.dataset;
+    setSpot(null);
+    const { action, index, value } = button.dataset;
     if (action === "journey") {
       planned.selected = Number(index);
       if (selectedRoute !== null || pinned !== null) select({});
@@ -1444,12 +1577,25 @@
       return;
     }
     planned.journeys = [];
-    if (action === "swap") {
-      [planned.from, planned.to] = [planned.to, planned.from];
+    if (action === "mode") {
+      planned.mode = value;
+      if (selectedRoute !== null || pinned !== null) select({});
       updatePlan();
       return;
     }
-    Object.assign(planned, { from: null, to: null, selected: 0 });
+    if (action === "swap") {
+      [planned.from, planned.to] = [planned.to, planned.from];
+      showPlan(); // Also with a single end.
+      updatePlan();
+      return;
+    }
+    Object.assign(planned, {
+      isOpen: false,
+      from: null,
+      to: null,
+      status: "",
+      selected: 0,
+    });
     draggedTo.delete(planBox);
     showPlan();
     updateMarks();
@@ -1678,7 +1824,9 @@
     );
     const marked =
       selectedRoute === null
-        ? shownJourney()?.legs.flatMap((leg) => leg.stops) ?? []
+        ? (shownJourney()?.legs.flatMap((leg) => leg.stops) ?? []).filter(
+            (place) => typeof place === "number",
+          )
         : shownStops(selectedRoute);
     map.getSource("route-stops")?.setData(toCollection(marked.map(toPoint)));
     updateLabels(true);
@@ -1706,6 +1854,7 @@
 
   /** Replace the selection: a stop, a route, or a route at a stop. */
   function select({ stop = null, route = null }) {
+    setSpot(null);
     selectedRoute = route === null ? null : { ...route, variant: null };
     if (stop !== pinned) {
       pinned = stop;
@@ -1847,9 +1996,9 @@
   }
 
   /** Move the map if the suggested stop or route cannot be seen on it. */
-  function reveal({ stop, route }) {
+  function reveal({ stop, route }, coveredBy = suggestions) {
     const area = mapElement.getBoundingClientRect();
-    const cover = suggestions.getBoundingClientRect();
+    const cover = coveredBy.getBoundingClientRect();
     const isVisible = (position) => {
       const point = map.project(position);
       const x = area.left + point.x;
@@ -1925,16 +2074,21 @@
       if (!map.isMoving()) setHovered(findStop(point), point);
     });
   });
-  map.on("click", ({ point }) => {
+  map.on("click", ({ point, lngLat }) => {
     cancelAnimationFrame(frame);
+    // The first click on an empty place only closes what is open.
+    const isIdle = pinned === null && selectedRoute === null && spot === null;
     const index = findStop(point);
     // Marking the stop as hovered first keeps its hover box from reopening
     // under a resting cursor when the second click unpins it.
     setHovered(index, point);
     select({ stop: index === pinned ? null : index });
+    if (index === null && isIdle) setSpot(lngLat.toArray());
   });
   map.on("movestart", () => setHovered(null));
   map.on("move", placePinned);
+  map.on("move", placeSpot);
+  map.on("resize", placeSpot);
   map.on("resize", placePinned);
   map.on("move", scheduleLabels);
   map.on("moveend", () => updateLabels());
@@ -1957,7 +2111,8 @@
           event.clientX - element.getBoundingClientRect().left >
             element.clientWidth,
       );
-      if (event.button !== 0 || onScrollbar) return;
+      const isControl = event.target.closest("input, .options") !== null;
+      if (event.button !== 0 || onScrollbar || isControl) return;
       document.querySelector(".front")?.classList.remove("front");
       box.classList.add("front");
       // Fingers scroll the arrivals; the rest of the box still moves it.
@@ -2036,22 +2191,53 @@
     setHovered(null);
   });
 
+  // Above the map, in the corner that the boxes take last.
+  map.addControl(
+    { onAdd: () => planButton, onRemove: () => planButton.remove() },
+    "top-right",
+  );
+  planButton.addEventListener("click", () => {
+    planned.isOpen = true;
+    showPlan();
+    planFields.from.input.focus();
+  });
+
   let revealTimer = 0;
+  /** Point at a suggestion on the map, which `coveredBy` hides in part. */
+  function preview(option, coveredBy) {
+    clearTimeout(revealTimer);
+    if (option === null) {
+      setPreview();
+      return;
+    }
+    setPreview(option);
+    // Do not move the map while the mouse just passes over the list.
+    revealTimer = setTimeout(() => reveal(option, coveredBy), 150);
+  }
+
+  const placeOptions = createPlaceOptions(stops, distanceBetween, SAME_PLACE);
+  for (const [end, other] of [["from", "to"], ["to", "from"]]) {
+    window.createSearch({
+      input: planFields[end].input,
+      list: planFields[end].list,
+      options: placeOptions,
+      render: renderOption,
+      onPreview: (option) => preview(option, planBox),
+      onSelect({ stop }) {
+        choosePlanEnd(end, stop);
+        if (planned[other] !== null) return;
+        show({ stop });
+        planFields[other].input.focus();
+      },
+    });
+  }
+
   window.createSearch({
     input: document.querySelector("#search input"),
     list: suggestions,
     options: createOptions(stops, BOTH_DIRECTIONS),
     render: renderOption,
-    onPreview(option) {
-      clearTimeout(revealTimer);
-      if (option === null) {
-        setPreview();
-        return;
-      }
-      setPreview(option);
-      // Do not move the map while the mouse just passes over the list.
-      revealTimer = setTimeout(() => reveal(option), 150);
-    },
+    onPreview: (option) => preview(option, suggestions),
     onSelect({ stop, route }) {
       select({ stop, route });
       show({ stop, route });

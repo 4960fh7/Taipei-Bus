@@ -25,9 +25,13 @@
   const WALK_PACE = 1.1; // Seconds per metre as the crow flies.
   const WALK_WEIGHT = 0.5; // Walking is that much worse than sitting.
   const MAX_BUSES = 3;
-  const SLACK = 30; // To be at the stop before the bus.
-  const CHANGE_COST = 120; // Another bus has to save at least that much.
+  const SLACK = 30; // To be at the stop before the first bus.
+  // The same when changing. Buses often come a minute or two before the time
+  // that the source gives.
+  const CHANGE_SLACK = 120;
+  const CHANGE_COST = 300; // Another bus has to save at least that much.
   const HORIZON = 4 * 3600;
+  const MAX_DEPARTURES = 3; // Listed for a direct route.
   const MAX_RESULTS = 5;
   const MAX_SEARCHES = 8;
   const MIN_GAIN = 300; // For a bus that is not needed.
@@ -53,7 +57,12 @@
     return STOPPING + (metres - long) * STREET_PACE + long * ROAD_PACE;
   }
 
-  /** Spatial index: returns a function that lists the stops near a stop. */
+  /** Position of a stop, or of any other place, given as { position }. */
+  function positionOf(positions, place) {
+    return typeof place === "number" ? positions[place] : place.position;
+  }
+
+  /** Spatial index: returns a function that lists the stops near a place. */
   function createNeighbours(positions) {
     const cellOf = ([lon, lat]) => [
       Math.floor((lon * METRES_PER_LON) / END_REACH),
@@ -65,13 +74,15 @@
       if (cells.has(key)) cells.get(key).push(stop);
       else cells.set(key, [stop]);
     });
-    return (stop, reach) => {
-      const [x, y] = cellOf(positions[stop]);
+    return (place, reach) => {
+      const centre = positionOf(positions, place);
+      const [x, y] = cellOf(centre);
+      const span = Math.ceil(reach / END_REACH);
       const found = [];
-      for (let i = x - 1; i <= x + 1; i += 1) {
-        for (let j = y - 1; j <= y + 1; j += 1) {
+      for (let i = x - span; i <= x + span; i += 1) {
+        for (let j = y - span; j <= y + span; j += 1) {
           for (const other of cells.get(`${i},${j}`) ?? []) {
-            const metres = distanceBetween(positions[stop], positions[other]);
+            const metres = distanceBetween(centre, positions[other]);
             if (metres <= reach) found.push({ stop: other, metres });
           }
         }
@@ -257,6 +268,7 @@
     }
 
     for (let round = 1; round <= MAX_BUSES && reached.size > 0; round += 1) {
+      const slack = round === 1 ? SLACK : CHANGE_SLACK;
       const starts = new Map(); // Trip -> first position to get on.
       for (const stop of reached.keys()) {
         for (const [trip, i] of serving[stop]) {
@@ -287,7 +299,7 @@
           }
           const label = reached.get(stop);
           if (!label || hasTaken(trips, label, route)) continue;
-          const ready = label.time + SLACK;
+          const ready = label.time + slack;
           let next = null;
           for (const other of buses) {
             const at = other.times[i];
@@ -383,8 +395,8 @@
    * Find connections that leave now, the best one first.
    *
    * @param {object} network Result of createNetwork.
-   * @param {number} from Stop to start from.
-   * @param {number} to
+   * @param {number|{ position: [number, number] }} from Stop or other place.
+   * @param {number|{ position: [number, number] }} to
    * @param {(id: number) => number|null} getSeconds Live arrival by stop ID.
    * @returns {object[]} { key, arrival, cost, legs }. A leg is a walk with
    *   { stops, seconds }, or a bus with its route, stops and times. `isLive`
@@ -404,8 +416,8 @@
 
     const results = new Map();
     const metres = distanceBetween(
-      network.positions[from],
-      network.positions[to],
+      positionOf(network.positions, from),
+      positionOf(network.positions, to),
     );
     if (metres <= ONLY_WALK) {
       const walk = metres * WALK_PACE;
@@ -456,5 +468,144 @@
       .slice(0, MAX_RESULTS);
   }
 
-  window.busPlanner = { createNetwork, plan };
+  /**
+   * Find all routes that connect the surroundings of two stops without a
+   * change. With n stops of these routes in the circles, this takes O(n^2)
+   * time in the worst case, but only a few stops belong to the same trip.
+   *
+   * @param {object} network Result of createNetwork.
+   * @param {number|{ position: [number, number] }} from Stop or other place in
+   *   the middle of the first circle.
+   * @param {number|{ position: [number, number] }} to
+   * @param {number} radius Of both circles, in metres.
+   * @param {(id: number) => number|null} getSeconds Live arrival by stop ID.
+   * @returns {object[]} One connection per route like those of `plan`, the
+   *   fastest one first. `departures` lists its next buses as { time, isLive }.
+   *   Routes without a bus come last: their times are null, and `status` is
+   *   the status code of the source. `labels` names the variants if only some
+   *   of them connect the circles.
+   */
+  function findDirect(network, from, to, radius, getSeconds) {
+    const { trips, serving, near } = network;
+    const walkTo = (stop) =>
+      new Map(
+        near(stop, radius).map((other) => [
+          other.stop,
+          other.metres * WALK_PACE,
+        ]),
+      );
+    const starts = walkTo(from);
+    const ends = walkTo(to);
+
+    /** Best pair of stops to get on and off, by `costBetween`. */
+    function choosePair(stops, costBetween) {
+      let best = null;
+      stops.forEach((start, i) => {
+        if (!starts.has(start)) return;
+        for (let j = i + 1; j < stops.length; j += 1) {
+          if (!ends.has(stops[j]) || stops[j] === start) continue;
+          const cost = costBetween(i, j);
+          if (cost < (best?.cost ?? Infinity)) best = { i, j, cost };
+        }
+      });
+      return best;
+    }
+
+    const found = new Map(); // Route -> best connection.
+    const labels = new Map(); // Route -> variants that connect the circles.
+    const reached = new Set(
+      [...starts.keys()].flatMap((stop) => serving[stop].map(([trip]) => trip)),
+    );
+    for (const index of reached) {
+      const trip = trips[index];
+      const { route, label, stops, ids, runs, terminus } = trip;
+      const walkOf = (i, j) => starts.get(stops[i]) + ends.get(stops[j]);
+      const sums = []; // Estimated time from the first stop.
+      runs.forEach((run, i) => sums.push((sums[i - 1] ?? 0) + run));
+      const usual = choosePair(
+        stops,
+        (i, j) => walkOf(i, j) * (1 + WALK_WEIGHT) + sums[j] - sums[i],
+      );
+      if (usual === null) continue;
+      if (!labels.has(route)) labels.set(route, new Set());
+      labels.get(route).add(label);
+
+      const seconds = ids.map(getSeconds);
+      const buses = findBuses(seconds, runs);
+      const rides = buses
+        .map((bus) => {
+          const pair = choosePair(stops, (i, j) => {
+            // Infinite where the bus has already been.
+            const isCaught =
+              bus.times[i] >= starts.get(stops[i]) + SLACK &&
+              bus.times[i] < HORIZON;
+            if (!isCaught || bus.times[j] >= HORIZON) return Infinity;
+            const time = bus.times[j] + ends.get(stops[j]);
+            return costOf({ time, walked: walkOf(i, j) });
+          });
+          return pair && { ...pair, bus };
+        })
+        .filter(Boolean)
+        .sort((a, b) => a.cost - b.cost);
+      const { i, j, cost, bus = null } = rides[0] ?? usual;
+      const known = found.get(route);
+      const isBetter =
+        !known ||
+        (bus !== null && known.arrival === null) ||
+        ((bus === null) === (known.arrival === null) && cost < known.cost);
+      if (!isBetter) continue;
+
+      const legs = [];
+      if (stops[i] !== from) {
+        const way = [from, stops[i]];
+        legs.push({ type: "walk", stops: way, seconds: starts.get(stops[i]) });
+      }
+      const goesOn = terminus !== null && i <= terminus && j > terminus;
+      legs.push({
+        type: "bus",
+        route,
+        label: "",
+        ids: ids.slice(i, j + 1),
+        stops: stops.slice(i, j + 1),
+        terminus: goesOn ? terminus - i : null,
+        departure: bus?.times[i] ?? null,
+        arrival: bus?.times[j] ?? null,
+        isLive: bus !== null && i <= bus.last,
+      });
+      if (stops[j] !== to) {
+        const way = [stops[j], to];
+        legs.push({ type: "walk", stops: way, seconds: ends.get(stops[j]) });
+      }
+      found.set(route, {
+        key: `direct:${route}`,
+        arrival: bus === null ? null : bus.times[j] + ends.get(stops[j]),
+        cost,
+        legs,
+        status: bus === null ? seconds[i] : null,
+        departures: buses
+          .filter(({ times }) => times[i] >= starts.get(stops[i]) + SLACK)
+          .filter(({ times }) => times[i] < HORIZON)
+          .map(({ times, last }) => ({ time: times[i], isLive: i <= last }))
+          .sort((a, b) => a.time - b.time)
+          .slice(0, MAX_DEPARTURES),
+      });
+    }
+
+    for (const [route, journey] of found) {
+      const own = labels.get(route);
+      const all = new Set(
+        trips.filter((trip) => trip.route === route).map(({ label }) => label),
+      );
+      journey.labels = own.size < all.size ? [...own] : [];
+    }
+    return [...found.values()].sort((a, b) => {
+      if (a.arrival !== null && b.arrival !== null) return a.arrival - b.arrival;
+      if (a.arrival === null && b.arrival === null) return a.cost - b.cost;
+      return a.arrival === null ? 1 : -1;
+    });
+  }
+
+  const walkingTime = (metres) => metres * WALK_PACE;
+
+  window.busPlanner = { createNetwork, plan, findDirect, walkingTime };
 })();
