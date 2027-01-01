@@ -687,3 +687,177 @@ h1 {
 .route.local { background: #bfe8b0; }
 .route.commuter { background: #f9b8d0; }
 .route.new-bus { background: #b3def7; }
+
+/* Buttons in the box of a stop that start a connection there. */
+.plan-buttons {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.plan-buttons button,
+#planner .swap {
+  flex: 1;
+  padding: 5px 10px;
+  border: 1px solid #9db0d3;
+  border-radius: 6px;
+  background: #fff;
+  color: var(--brand);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.plan-buttons button:hover,
+#planner .swap:hover {
+  background: #dfe8f8;
+}
+
+.plan-buttons button:focus-visible,
+#planner button:focus-visible {
+  outline: 2.5px solid #ff7a00;
+}
+
+/* Connections between two stops. */
+#planner {
+  box-sizing: border-box;
+  width: min(348px, calc(100vw - 16px));
+  background: rgb(255 255 255 / 94%);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+#planner[hidden] {
+  display: none;
+}
+
+#planner h2 {
+  margin: 0 32px 8px 0;
+}
+
+#planner .close {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+#planner .ends {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+#planner dl {
+  display: grid;
+  flex: 1;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 10px;
+  min-width: 0;
+  margin: 0;
+}
+
+#planner dt,
+#planner .hint,
+#planner .walk {
+  color: #66718a;
+}
+
+#planner dd {
+  margin: 0;
+}
+
+#planner .swap {
+  flex: none;
+}
+
+#planner .status {
+  margin: 10px 0 0;
+  color: #7a4a00;
+}
+
+#planner ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+#planner .journeys {
+  max-height: min(460px, 50vh);
+  margin-top: 10px;
+  overflow-y: auto;
+}
+
+#planner .journey {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-top: 1px solid #dfe4ee;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+#planner .journey:hover {
+  background: #eef2f9;
+}
+
+#planner .journey[aria-pressed="true"] {
+  background: #dfe8f8;
+}
+
+#planner .journey strong,
+#planner .clock {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+#planner .rides {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+#planner .legs {
+  padding: 8px 8px 12px;
+  font-size: 13px;
+}
+
+#planner .legs > li + li {
+  margin-top: 8px;
+}
+
+#planner .legs .route {
+  display: inline-block;
+  margin-right: 6px;
+}
+
+#planner .variant {
+  color: #7a4a00;
+}
+
+@media (max-width: 600px) {
+  #planner .journeys {
+    max-height: 34vh;
+  }
+}
+
+#planner .through {
+  color: #66718a;
+}

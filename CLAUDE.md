@@ -59,6 +59,7 @@ Each file in `data/` is a script that sets one global (`window.BUS_DATA`, `BUS_S
 Classic scripts, not ES modules: each file is wrapped in a function or strict script and shares its API through `window` (`busPage` from `common.js`, `createLive`, `createSearch`, `placeLabels`, `loadBusData`, `lineDiagram`). The order of the `<script>` tags therefore matters. Header, menu and search markup is duplicated in both HTML files.
 
 - `live.js` downloads arrival times in the browser, straight from the source, every 30 seconds. Arrivals do not say which bus is coming; the variant is guessed from the nearest bus on its way.
+- `planner.js` finds connections between two stops from the live arrival times alone (there is no timetable by stop); `plan-box.js` shows them. The order of the stops on a trip comes from `diagrams.js` and `diagram-ids.js`, which the map page loads only for this.
 - `labels.js` places the stop labels itself instead of leaving it to MapLibre, since route lines count as obstacles.
 - The base map is OSM Bright from OpenFreeMap (no API key); `app.js` changes its layers after loading (Chinese names only, no bus stops, coloured road numbers).
 - The media query on `<link id="phone-fonts">` defines what counts as a phone; the JavaScript reads it from there. Phones get the reduced fonts and vertical diagrams. `phone.css` also registers the fonts under the names of the map's fonts ("Noto Sans …"), so that the map draws with them.
