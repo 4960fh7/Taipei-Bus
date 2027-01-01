@@ -90,6 +90,12 @@
   // than the padding, so that the whole route is visible anyway.
   const MIN_SHIFT = 30;
   const MIN_FLIGHT = 600; // Shortest movement of the map, in milliseconds.
+  const REST_OPACITY = 0.5; // Of a route after its terminus, see findRest.
+  const JOINED_ENDS = 700; // Metres between the ends of both directions there.
+  const MIN_REST = 2; // A single stop is just a turn around some blocks.
+  const OTHER_ROAD = 150; // Metres from a stop to the way there.
+  const METRES_PER_LON = 100_900; // Around latitude 25 N.
+  const METRES_PER_LAT = 110_800;
   const ANCHOR_GAP = 14; // Gap between a box and its cursor or stop.
   const LABEL_FONT = "Noto Sans Regular"; // Font of the base map.
   const FONT_TIMEOUT = 5000; // Longest wait for the fonts, in milliseconds.
@@ -430,6 +436,7 @@
         id,
         paint: {
           "line-color": ["get", "color"],
+          "line-opacity": ["get", "opacity"],
           "line-offset": offset,
           "line-width": byZoom([10, 2.2], [14, 3.8], [18, 5.5]),
         },
@@ -1061,8 +1068,8 @@
     return line;
   }
 
-  /** Shape of a selection (see selectedRoute). */
-  function toShape({ route, directions = BOTH_DIRECTIONS, variant = null }) {
+  /** Lines of a selection (see selectedRoute). */
+  function linesOf({ route, directions = BOTH_DIRECTIONS, variant = null }) {
     const lines = DIRECTION_BITS.flatMap((bit, direction) => {
       if (!(directions & bit)) return [];
       if (variant === null) return shapes[route][direction];
@@ -1071,28 +1078,155 @@
       // In some directions, all variants go the same way.
       return way.lines || shapes[route][direction];
     });
+    return lines.map(decodeLine);
+  }
+
+  function toFeature(route, coordinates, opacity) {
     return {
       type: "Feature",
-      properties: { color: LINE_COLORS[routeClass(route)] },
-      geometry: {
-        type: "MultiLineString",
-        coordinates: lines.map(decodeLine),
-      },
+      properties: { color: LINE_COLORS[routeClass(route)], opacity },
+      geometry: { type: "MultiLineString", coordinates },
     };
+  }
+
+  /** Shape of a selection (see selectedRoute). */
+  function toShape(selection) {
+    return toFeature(selection.route, linesOf(selection), 1);
+  }
+
+  /** Distance in metres, accurate enough within the region. */
+  function distanceBetween(a, b) {
+    return Math.hypot(
+      (a[0] - b[0]) * METRES_PER_LON,
+      (a[1] - b[1]) * METRES_PER_LAT,
+    );
+  }
+
+  /** Nearest place on a line: { index of the segment, point, distance }. */
+  function findOnLine(line, [lon, lat]) {
+    let nearest = { index: 0, point: line[0], distance: Infinity };
+    for (let index = 0; index < line.length - 1; index += 1) {
+      const [a, b] = [line[index], line[index + 1]];
+      const dx = (b[0] - a[0]) * METRES_PER_LON;
+      const dy = (b[1] - a[1]) * METRES_PER_LAT;
+      const along =
+        (lon - a[0]) * METRES_PER_LON * dx + (lat - a[1]) * METRES_PER_LAT * dy;
+      const part = Math.max(0, Math.min(1, along / (dx * dx + dy * dy || 1)));
+      const point = [
+        a[0] + (b[0] - a[0]) * part,
+        a[1] + (b[1] - a[1]) * part,
+      ];
+      const distance = distanceBetween(point, [lon, lat]);
+      if (distance < nearest.distance) {
+        nearest = { index, part, point, distance };
+      }
+    }
+    return nearest;
+  }
+
+  /** Stops of a selection with their names, in the order along its line. */
+  function stopsAlong(line, selection) {
+    return stopsOf(selection)
+      .map((stop) => ({
+        stop,
+        names: stops[stop].stations
+          .filter(({ served }) =>
+            served.some(
+              ({ route, directions }) =>
+                route === selection.route && directions & selection.directions,
+            ),
+          )
+          .map(({ name }) => name),
+        place: findOnLine(line, stops[stop].position),
+      }))
+      .sort(
+        ({ place: a }, { place: b }) => a.index - b.index || a.part - b.part,
+      );
+  }
+
+  const NO_REST = { lines: [], stops: [] };
+  const rests = new Map(); // Results of findRest.
+
+  /**
+   * Where the buses go on after the terminus, if a single direction is
+   * selected and they return another way, as on routes 254 and 672. It ends at
+   * the first stop that the selected direction also has.
+   *
+   * The stops have no order in the data, so it is taken from the line. With n
+   * points on the line and k stops, this takes O(n k + k log k) time.
+   */
+  function findRest({ route, directions = BOTH_DIRECTIONS, variant = null }) {
+    if (directions === BOTH_DIRECTIONS) return NO_REST;
+    const key = `${route},${directions},${variant}`;
+    if (!rests.has(key)) {
+      rests.set(
+        key,
+        computeRest(
+          { route, directions, variant },
+          { route, directions: BOTH_DIRECTIONS - directions, variant },
+        ),
+      );
+    }
+    return rests.get(key);
+  }
+
+  function computeRest(own, other) {
+    const ownLines = linesOf(own);
+    const otherLines = linesOf(other);
+    // The parts of a divided shape have no order.
+    if (ownLines.length !== 1 || otherLines.length !== 1) return NO_REST;
+    const [[ownLine], [line]] = [ownLines, otherLines];
+    if (distanceBetween(ownLine.at(-1), line[0]) > JOINED_ENDS) return NO_REST;
+    const ownStops = stopsAlong(ownLine, own);
+    if (ownStops.length === 0) return NO_REST;
+    const terminus = new Set(ownStops.at(-1).names);
+    const known = new Set(ownStops.flatMap(({ names }) => names));
+    const following = stopsAlong(line, other);
+    const isRepeated = ({ names }, i) =>
+      names.some((name) => known.has(name) && !(i === 0 && terminus.has(name)));
+    const end = following.findIndex(isRepeated);
+    const passed = end === -1 ? following : following.slice(0, end);
+    // Stops across the road may have other names, but the buses just return the
+    // way they came.
+    const isElsewhere = ({ stop }) =>
+      findOnLine(ownLine, stops[stop].position).distance > OTHER_ROAD;
+    if (passed.length < MIN_REST || !passed.some(isElsewhere)) return NO_REST;
+    if (end === -1) return { lines: [line], stops: passed.map((s) => s.stop) };
+    const { index, point } = following[end].place;
+    return {
+      lines: [[...line.slice(0, index + 1), point]],
+      stops: passed.map(({ stop }) => stop),
+    };
+  }
+
+  /** Stops to show for a selection, including those after the terminus. */
+  function shownStops(selection) {
+    return [...new Set([...stopsOf(selection), ...findRest(selection).stops])];
+  }
+
+  /** What to draw for a selection; the way after the terminus is paler. */
+  function toShapes(selection) {
+    const { lines } = findRest(selection);
+    const own = toShape(selection);
+    if (lines.length === 0) return [own];
+    return [toFeature(selection.route, lines, REST_OPACITY), own];
   }
 
   /** Routes to draw for the current selection. */
   function selectedShapes() {
-    if (selectedRoute !== null) return [toShape(selectedRoute)];
+    if (selectedRoute !== null) return toShapes(selectedRoute);
     if (pinned === null) return [];
     // A pole usually serves one direction; the other one uses the pole across
-    // the road and is left out.
+    // the road and is left out, unless the buses return another way.
     const served = stops[pinned].stations.flatMap((station) => station.served);
     // Uncategorised routes go first, below the coloured ones.
     const plainFirst = ({ route }) => (routeClass(route) ? 1 : 0);
+    // The pale ways after a terminus must not cover the others.
+    const isPale = ({ properties }) => (properties.opacity < 1 ? 1 : 0);
     return served
       .toSorted((a, b) => plainFirst(a) - plainFirst(b))
-      .map(toShape);
+      .flatMap(toShapes)
+      .sort((a, b) => isPale(b) - isPale(a));
   }
 
   const measure = document.createElement("canvas").getContext("2d");
@@ -1198,7 +1332,7 @@
       (y - top) * worldSize,
     ];
     const onRoute =
-      selectedRoute === null ? null : new Set(stopsOf(selectedRoute));
+      selectedRoute === null ? null : new Set(shownStops(selectedRoute));
     const radius = dotRadius(zoom);
     const candidates = [];
     const dots = [];
@@ -1296,7 +1430,7 @@
         }),
       ),
     );
-    const marked = selectedRoute === null ? [] : stopsOf(selectedRoute);
+    const marked = selectedRoute === null ? [] : shownStops(selectedRoute);
     map.getSource("route-stops")?.setData(toCollection(marked.map(toPoint)));
     updateLabels(true);
     updateHighlight();
@@ -1407,10 +1541,11 @@
 
   function routeBounds(route) {
     const area = new maplibregl.LngLatBounds();
-    for (const line of toShape(route).geometry.coordinates) {
-      for (const position of line) area.extend(position);
-    }
-    for (const index of stopsOf(route)) area.extend(stops[index].position);
+    const lines = toShapes(route).flatMap(
+      ({ geometry }) => geometry.coordinates,
+    );
+    for (const position of lines.flat()) area.extend(position);
+    for (const index of shownStops(route)) area.extend(stops[index].position);
     return area;
   }
 
