@@ -10,9 +10,9 @@
  * the road is -2 or -3, there is no stop at all, but both sides of a loop meet
  * at the right or left end of the line.
  *
- * The first service is the main line. Its outbound way is always the topmost
- * line, or the leftmost one on phones; all lines that only other services use
- * are dashed.
+ * The first service is the main line. Its outbound way is the topmost line, or
+ * the leftmost one on phones, unless other lines cross less if some of them are
+ * on its other side. All lines that only other services use are dashed.
  *
  * Positions have two coordinates: `along` the line and `across` it. Wide
  * screens show the line from left to right with vertical names below; phones
@@ -35,6 +35,7 @@
   const BRACKET = 16; // Between the line and the bracket of a road.
   const BRACKET_REACH = 11; // Beyond the first and the last stop.
   const TICK = 5;
+  const OVERHANG = 12; // How far a long name of a road may be off the middle.
   const HEAD = 42; // Room above a line with roads.
   const BARE_HEAD = 22; // Same, for a line without any.
   const BARE_DEPTH = 14;
@@ -46,6 +47,11 @@
   const MAX_TAG = 16; // In characters.
   const TAG_THICKNESS = 18;
   const TAG_GAP = 6;
+  // Costs of an order of the lines, see orderChains.
+  const CROSSING = 1e6;
+  const COVERED = 1e5; // For a crossing right at a stop.
+  const ABOVE_MAIN = 1e3; // For every line above the main one.
+  const MAX_ORDERED = 20; // More lines than that keep the usual order.
   const DASH = 8;
   const DASH_GAP = 5;
   const SVG = "http://www.w3.org/2000/svg";
@@ -262,6 +268,25 @@
   /** Tell where the lines meet that close a loop: 1 at its right end, or -1. */
   const findTurn = (road) => ({ [-2]: 1, [-3]: -1 })[road] ?? 0;
 
+  /**
+   * Find the turning points that are alone on their level, because other
+   * services continue on the line. Returns the chain, the turning point, and
+   * the stops on the line where the loop starts and ends, outermost first.
+   */
+  function findDetachedTurns(chains, turns) {
+    return chains.flatMap((chain) => {
+      const { nodes: [node, ...others], entries, exits } = chain;
+      if (node === undefined || others.length > 0) return [];
+      let stops = [];
+      if (turns[node] > 0 && exits.length === 0) {
+        stops = entries.map(({ from }) => from).sort((a, b) => b - a);
+      } else if (turns[node] < 0 && entries.length === 0) {
+        stops = exits.map(({ to }) => to).sort((a, b) => a - b);
+      }
+      return stops.length > 1 ? [{ chain, node, stops }] : [];
+    });
+  }
+
   /** Group the neighbouring stops of a chain that are on the same road. */
   function findBrackets(chains, roads, turns) {
     return chains.flatMap((chain) => {
@@ -317,7 +342,19 @@
     const distance = (edge) =>
       after[edge.from] + before[edge.to] + (extra.get(edge) ?? 0);
     const along = before.map((size) => MARGIN + size);
+    // There has to be room for a tag between both sides of such a loop.
+    const detached = findDetachedTurns(chains, turns);
+    const spans = new Map();
+    for (const { chain, stops: [outer, inner] } of detached) {
+      const tag = tags.find((other) => other.chain === chain);
+      const length = (tag?.length ?? 0) + 2 * (TAG_GAP + CORNER);
+      spans.set(Math.max(outer, inner), [Math.min(outer, inner), length]);
+    }
     for (const edge of edges) {
+      if (spans.has(edge.to)) {
+        const [from, length] = spans.get(edge.to);
+        along[edge.to] = Math.max(along[edge.to], along[from] + length);
+      }
       along[edge.to] = Math.max(
         along[edge.to],
         along[edge.from] + distance(edge),
@@ -405,12 +442,124 @@
       });
     }
 
+    // The line of these loops turns right below (or above) the outer stop.
+    for (const { chain, node, stops: [outer, inner] } of detached) {
+      const side = turns[node];
+      const end = along[outer] + side * CHANNEL;
+      const start = along[inner] + side * CHANNEL;
+      along[node] = end - side * Math.min(TURN, Math.abs(end - start) / 2);
+      chain.middle = (start + end) / 2;
+    }
+
     return { along, before, after };
   }
 
+  /** The lines between the levels: where they are and which chains they join. */
+  function findConnectors(chains, chainOf, along) {
+    return chains.flatMap((chain, index) => [
+      ...chain.entries.map(({ from, opens }) => ({
+        node: from, at: along[from] + (opens ? 0 : CHANNEL),
+        ends: [index, chainOf[from]],
+      })),
+      ...chain.exits.map(({ to, closes }) => ({
+        node: to, at: along[to] - (closes ? 0 : CHANNEL),
+        ends: [index, chainOf[to]],
+      })),
+    ]);
+  }
+
   /**
-   * Put the chains below each other, as close as their names allow. Of several
-   * orders, take the first one with the fewest stops under other lines.
+   * Find the order of the chains from top to bottom with the fewest crossings.
+   *
+   * A connector crosses the chains between its two ends that are wide enough.
+   * So what a chain adds to the crossings only depends on which others are
+   * above it, not on their order. This allows dynamic programming over sets of
+   * chains as by Held and Karp (1962). It takes O(2^n (n + c)) time for n
+   * chains and c pairs of a connector and a chain that may cross, and O(2^n)
+   * space. The result is the best one, not an approximation.
+   *
+   * Among equally good orders, few chains are above the main line, and the
+   * connectors are short.
+   *
+   * @param {number[]} usual Order to keep if nothing is better.
+   */
+  function orderChains(chains, chainOf, along, usual) {
+    const connectors = findConnectors(chains, chainOf, along).filter(
+      ({ ends: [a, b] }) => a !== b,
+    );
+    // For every chain, the ends of the connectors that would cross it.
+    const crossing = chains.map(({ nodes, left, right }, index) =>
+      connectors.flatMap(({ at, ends }) => {
+        const isPassing = at > left + 1 && at < right - 1;
+        if (!isPassing || ends.includes(index)) return [];
+        const isCovered = nodes.some(
+          (node) => Math.abs(along[node] - at) < DOT + 3,
+        );
+        return [[...ends, isCovered ? CROSSING + COVERED : CROSSING]];
+      }),
+    );
+    // Connectors of different stops at the same place would look like one.
+    const merging = connectors.flatMap((one, i) =>
+      connectors
+        .slice(i + 1)
+        .filter((two) => two.node !== one.node && Math.abs(two.at - one.at) < 6)
+        .map((two) => [one.ends, two.ends]),
+    );
+    const isCut = (above, [a, b]) => ((above >> a) ^ (above >> b)) & 1;
+
+    /** Cost of putting a chain below a set of others. */
+    function costOf(above, chain) {
+      let cost = chain !== 0 && !(above & 1) ? ABOVE_MAIN : 0;
+      for (const [a, b, weight] of crossing[chain]) {
+        if (isCut(above, [a, b])) cost += weight;
+      }
+      return cost;
+    }
+
+    /** Cost of the connectors right below a set of chains. */
+    function costBelow(above) {
+      let cost = 0;
+      for (const { ends } of connectors) cost += isCut(above, ends);
+      for (const [one, two] of merging) {
+        if (isCut(above, one) && isCut(above, two)) cost += CROSSING;
+      }
+      return cost;
+    }
+
+    let above = 0;
+    let cost = 0;
+    for (const chain of usual) {
+      cost += costOf(above, chain);
+      above |= 1 << chain;
+      cost += costBelow(above);
+    }
+    if (cost < CROSSING || chains.length > MAX_ORDERED) return usual;
+
+    const best = new Float64Array(1 << chains.length).fill(Infinity);
+    const last = new Uint8Array(best.length);
+    best[0] = 0;
+    for (above = 0; above < best.length; above += 1) {
+      best[above] += costBelow(above);
+      for (let chain = 0; chain < chains.length; chain += 1) {
+        const next = above | (1 << chain);
+        if (next === above) continue;
+        const total = best[above] + costOf(above, chain);
+        if (total < best[next]) {
+          best[next] = total;
+          last[next] = chain;
+        }
+      }
+    }
+    const order = [];
+    for (above = best.length - 1; above > 0; above ^= 1 << order[0]) {
+      order.unshift(last[above]);
+    }
+    return order;
+  }
+
+  /**
+   * Put the chains above and below the main line, as close as their names
+   * allow. Returns the size of the diagram in this direction.
    */
   function placeAcross({ chains, chainOf, along, halves, depths, tags }) {
     const tagged = new Map(
@@ -424,21 +573,42 @@
       const ends = exits.map(
         ({ to, closes }) => along[to] - (closes ? 0 : CHANNEL),
       );
+      // The line itself, and with the names.
+      const reach = [...starts, ...ends, ...nodes.map((node) => along[node])];
+      chain.left = Math.min(...reach);
+      chain.right = Math.max(...reach);
       if (nodes.length > 0) {
         const first = nodes[0];
         const room = (tagged.get(first)?.length ?? 0) + halves[first];
         starts.push(along[first] - room);
         ends.push(along[nodes.at(-1)] + halves[nodes.at(-1)]);
       }
-      chain.start = Math.min(...starts);
-      chain.end = Math.max(...ends);
+      chain.start = Math.min(...starts, ...ends);
+      chain.end = Math.max(...starts, ...ends);
       chain.parents = new Set([
         ...entries.map(({ from }) => chains[chainOf[from]]),
         ...exits.map(({ to }) => chains[chainOf[to]]),
       ]);
       chain.parents.delete(chain);
     }
-    const depthIn = ({ nodes }, start, end) =>
+
+    // Usually, all others are below the main line: short ones first, so that
+    // long ones run around them, but after those where they branch off.
+    const waiting = chains.slice(1).sort(
+      (a, b) => a.end - a.start - (b.end - b.start),
+    );
+    const usual = [chains[0]];
+    while (waiting.length > 0) {
+      const next = waiting.findIndex(({ parents }) =>
+        [...parents].every((parent) => usual.includes(parent)),
+      );
+      usual.push(...waiting.splice(Math.max(0, next), 1));
+    }
+    const order = orderChains(
+      chains, chainOf, along, usual.map((chain) => chains.indexOf(chain)),
+    ).map((index) => chains[index]);
+
+    const depthIn = ({ nodes }, { start, end }) =>
       Math.max(
         BARE_DEPTH,
         ...nodes
@@ -449,77 +619,36 @@
           )
           .map((node) => depths[node]),
       );
-    const [trunk, ...others] = chains;
-    trunk.across = HEAD;
-    const levelOf = (node) => chains[chainOf[node]].across;
-
-    function arrange(order) {
-      const waiting = [...order];
-      const placed = new Set([trunk]);
-      while (waiting.length > 0) {
-        const next = Math.max(
-          0,
-          waiting.findIndex(({ parents }) =>
-            [...parents].every((parent) => placed.has(parent)),
-          ),
-        );
-        const [chain] = waiting.splice(next, 1);
-        const head = chain.nodes.length > 0 ? HEAD : BARE_HEAD;
-        chain.across = trunk.across; // Next to its ends, if not below it.
-        for (const other of placed) {
-          if (other.end + 4 < chain.start || other.start - 4 > chain.end) {
-            continue;
-          }
-          const depth = depthIn(other, chain.start, chain.end);
-          chain.across = Math.max(chain.across, other.across + depth + head);
+    const headOf = ({ nodes }) => (nodes.length > 0 ? HEAD : BARE_HEAD);
+    // Start at the main line. Chains next to its ends may be on its level.
+    const main = order.indexOf(chains[0]);
+    const placed = [];
+    const place = (chain, isAbove) => {
+      chain.across = 0;
+      for (const other of placed) {
+        if (other.end + 4 < chain.start || other.start - 4 > chain.end) {
+          continue;
         }
-        placed.add(chain);
+        chain.across = isAbove
+          ? Math.min(
+            chain.across, other.across - headOf(other) - depthIn(chain, other),
+          )
+          : Math.max(
+            chain.across, other.across + depthIn(other, chain) + headOf(chain),
+          );
       }
-    }
+      placed.push(chain);
+    };
+    for (const chain of order.slice(0, main + 1).reverse()) place(chain, true);
+    for (const chain of order.slice(main + 1)) place(chain, false);
 
-    /** Count the stops that are under the lines between the levels. */
-    function countCovered() {
-      const ends = others.flatMap((chain) => [
-        ...chain.entries.map(({ from, opens }) => ({
-          chain, node: from, at: along[from] + (opens ? 0 : CHANNEL),
-        })),
-        ...chain.exits.map(({ to, closes }) => ({
-          chain, node: to, at: along[to] - (closes ? 0 : CHANNEL),
-        })),
-      ]);
-      let count = 0;
-      for (const { chain, node, at } of ends) {
-        const [low, high] = [levelOf(node), chain.across].sort((a, b) => a - b);
-        count += along.filter(
-          (other, i) =>
-            Math.abs(other - at) < DOT + 3 &&
-            levelOf(i) > low && levelOf(i) < high,
-        ).length;
-      }
-      return count;
-    }
-
-    // Short ones first, so that long ones run around them.
-    const order = others.toSorted(
-      (a, b) => a.end - a.start - (b.end - b.start),
+    const top = Math.min(
+      ...chains.map((chain) => chain.across - headOf(chain)),
     );
-    arrange(order);
-    let best = order;
-    let fewest = countCovered();
-    // Otherwise, try to put one of them below or above all others.
-    for (const chain of fewest > 0 ? order : []) {
-      const rest = order.filter((other) => other !== chain);
-      for (const option of [[...rest, chain], [chain, ...rest]]) {
-        arrange(option);
-        const count = countCovered();
-        if (count < fewest) [best, fewest] = [option, count];
-      }
-    }
-    arrange(best);
+    for (const chain of chains) chain.across -= top;
+    const whole = { start: -Infinity, end: Infinity };
     return Math.max(
-      ...chains.map(
-        (chain) => chain.across + depthIn(chain, -Infinity, Infinity),
-      ),
+      ...chains.map((chain) => chain.across + depthIn(chain, whole)),
     );
   }
 
@@ -786,6 +915,40 @@
       return element;
     }
 
+    const connectors = findConnectors(chains, chainOf, along).map(
+      ({ at, ends }) => ({
+        at, levels: ends.map((index) => chains[index].across),
+      }),
+    );
+
+    /**
+     * Where to write the name of a road between the ends of its bracket: in the
+     * middle, or as close to it as possible without another line behind it.
+     */
+    function findClearing({ across: level }, road, start, end) {
+      const measure = isVertical ? verticalLength : horizontalLength;
+      const room = measure(road, ROAD_SIZE) / 2 + 4;
+      const lines = connectors
+        .filter(({ levels }) =>
+          Math.min(...levels) < level - BRACKET - 4 &&
+          Math.max(...levels) > level - BRACKET - ROAD_SIZE,
+        )
+        .map(({ at }) => at);
+      const middle = (start + end) / 2;
+      // Names that are longer than their bracket may move a little, too.
+      const reach = Math.max((end - start) / 2 - room, OVERHANG);
+      const [clearing = middle] = [
+        middle, ...lines.flatMap((at) => [at - room, at + room]),
+      ]
+        .filter(
+          (at) =>
+            Math.abs(at - middle) <= reach &&
+            lines.every((other) => Math.abs(other - at) >= room - 0.01),
+        )
+        .sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle));
+      return clearing;
+    }
+
     const isVirtual = (node) => entry[3][node] === -1;
     // Which directions stop where, for the shown services.
     const stops = along.map(() => new Set());
@@ -814,8 +977,8 @@
       (isUsed ? normal : faded).append(
         createShape("path", { class: "bracket", d: points.join("") }),
       );
-      const middle = position((start + end) / 2, level - 5);
-      const label = addText("road", road, middle, isVertical);
+      const at = findClearing(chain, road, start, end);
+      const label = addText("road", road, position(at, level - 5), isVertical);
       label.classList.toggle("faded", !isUsed);
     }
 
@@ -883,7 +1046,9 @@
     for (const { node, edges, chain, text, title, width, length, own } of
       layout.tags) {
       let at;
-      if (node !== undefined) {
+      if (chain.middle !== undefined) {
+        at = chain.middle;
+      } else if (node !== undefined) {
         at = along[node] - DOT - TAG_GAP - length / 2 - 2;
       } else if (chain.nodes.length === 0) {
         at = (chain.start + chain.end) / 2;

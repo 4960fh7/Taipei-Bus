@@ -72,6 +72,147 @@ DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 # Records kept in the source for tracking purposes where no bus stops.
 NOT_SERVED = re.compile("虛擬站|裁撤|取消停靠")
 
+# Stops that the source lists for a variant by mistake, by the name of the
+# variant. Its buses stop at none of them in either direction.
+WRONG_STOPS = {
+    # The detour via Dadao Rd. replaces this part of Fude St.
+    "33繞駛大道路": frozenset(
+        {
+            "捷運廣慈/奉天宮站(福德)",
+            "信義行政中心(松友新村)",
+            "松山商職(福德)",
+        }
+    ),
+}
+
+# Loops at the ends of some lines where the buses turn, but the source only
+# contains a terminus there: the stops on the loop, and the routes. The line
+# diagrams show all of these stops on the way there. Stops that are left out
+# here, e.g. because the buses pass them on both ways, stay on the way back.
+LOOPS = (
+    ({"捷運圓山站"}, {"42區", "247區"}),
+    (
+        {"松山機場"},
+        {"214直", "275", "707", "902區", "906", "913", "945"},
+    ),
+    (
+        {"捷運善導寺站", "成功中學(林森)", "立法院"},
+        {"39", "39夜", "232"},
+    ),
+    ({"景平路景德街口"}, {"688"}),
+    (
+        {"捷運劍潭站(中山)", "捷運劍潭站(北藝中心)"},
+        {"308", "556", "646", "864", "紅30"},
+    ),
+    ({"基湖路口", "捷運西湖站"}, {"950"}),
+    (
+        {"南港車站", "南港行政中心(南港車站)"},
+        {"589", "591", "629汐東捷運先導公車", "896", "藍21", "藍21副"},
+    ),
+    ({"連城中和路口", "捷運中和站", "一江新村"}, {"796"}),
+    ({"板橋花市"}, {"802", "802區", "842", "845", "885", "982區"}),
+    (
+        {"捷運石牌站(西安)", "捷運石牌站(東華)"},
+        {
+            "224",
+            "645",
+            "645副",
+            "902",
+            "小36",
+            "小8",
+            "小8區",
+            "紅12",
+            "紅19",
+        },
+    ),
+    ({"敬業三路一"}, {"72"}),
+    ({"師大分部"}, {"668", "675"}),
+    (
+        {"榮總一", "保一總隊", "榮總"},
+        {"606", "606通勤", "敦化幹線"},
+    ),
+    ({"榮總一"}, {"277"}),
+    ({"大同之家"}, {"小39"}),
+    (
+        {"民族承德路口", "捷運圓山站(圓山轉運站)", "庫倫街口"},
+        {"937", "937A", "937副"},
+    ),
+    ({"捷運市政府站"}, {"552", "藍27"}),
+    ({"聯合報"}, {"270區"}),
+    ({"小南門(和平院區)"}, {"206"}),
+    (
+        {"臺北車站(重慶)", "臺北郵局(撫臺街洋樓)"},
+        {"252", "667"},
+    ),
+    ({"松山車站"}, {"605副"}),
+    ({"市立大學附小"}, {"662"}),
+    ({"捷運北門站"}, {"756"}),
+    ({"美麗華", "美麗華(植福)"}, {"955"}),
+    ({"新民路底", "上北投"}, {"小22"}),
+    ({"捷運北投站(育仁)", "捷運北投站(北投)"}, {"市民小巴2"}),
+    ({"圓山新城一", "力行新村", "圓山新城二"}, {"棕13"}),
+    ({"成淵高中", "大同分局"}, {"紅31"}),
+    ({"北藝大藝科中心(游泳館)"}, {"紅35區"}),
+    ({"仁愛敦化路口"}, {"967副"}),
+    ({"臺北市懷愛館", "青峰活動中心"}, {"懷恩專車S33"}),
+    (
+        {"捷運府中站(府中路)"},
+        {"585", "920", "920A", "920副", "930", "930延"},
+    ),
+    ({"新北板橋公車站"}, {"847"}),
+    ({"捷運新北產業園區站", "五工福慧路口"}, {"899"}),
+    (
+        {
+            "行政院新莊聯合辦公大樓(中平路)",
+            "中平國中",
+            "新莊高中(新莊文藝中心)",
+            "新莊高中一",
+        },
+        {"813區"},
+    ),
+    ({"學成路一", "龍埔國小", "三峽二站", "姑娘廟"}, {"921"}),
+    (
+        {"學成路一", "龍埔國小", "三峽二站", "姑娘廟", "大義路口"},
+        {"922"},
+    ),
+    # Other services take the same way from there.
+    ({"學成路一", "龍埔國小", "三峽二站"}, {"705", "932"}),
+    ({"安居公教住宅", "安忠路56巷"}, {"安坑3線"}),
+    (
+        {"捷運媽祖田站(太陽城社區)", "頂埔國小"},
+        {"捷運頂溪站-捷運頂埔站"},
+    ),
+    ({"秀山國小", "秀山站"}, {"橘2"}),
+    ({"保元宮", "大眾廟"}, {"橘22"}),
+    (
+        {"中正路", "七張(北新路)", "北新國小", "寶橋中興路口"},
+        {"綠9北新國小"},
+    ),
+    ({"千歲路"}, {"藍40"}),
+    ({"華克山莊", "土地公廟"}, {"藍40"}),
+    ({"土城工業區", "大暖路口"}, {"藍46"}),
+    ({"第二接續井", "陽明山"}, {"小8區"}),
+    ({"忠義國小"}, {"221"}),
+    ({"大直美堤花園二"}, {"42", "42區"}),
+    ({"景美女中"}, {"棕2"}),
+    ({"臺大醫院", "開南中學", "成功中學(林森)"}, {"615"}),
+    ({"松山車站(松山)"}, {"232快"}),
+)
+
+# Circular lines that the source divides into two directions, or where the
+# buses take some road twice, and the stops where they start.
+CIRCLES = {
+    "108": "陽明山總站",
+    "懷恩專車S31": "捷運公館站",
+    "懷恩專車S32": "捷運六張犁站(基隆路)",
+    "懷恩專車S34": "捷運古亭站(和平)",
+    "貓空右線": "貓空纜車站",
+}
+
+# Ends of a line that the source only lists for the way there, although the way
+# back starts at the same stop.
+SHARED_ENDS = {"F126": "長庚醫院"}
+
 # Codes in the "genus" field of a route: general, Neihu and Nangang software
 # park commuter buses. New Taipei routes carry no category at all.
 COMMUTER_GENERA = frozenset({"52", "55", "56"})
@@ -121,6 +262,38 @@ def fetch_all() -> Tables:
     keys = [(container, name) for container in CONTAINERS for name in TABLES]
     with ThreadPoolExecutor(max_workers=len(keys)) as pool:
         return dict(zip(keys, pool.map(lambda key: fetch(*key), keys)))
+
+
+def remove_wrong_stops(tables: Tables) -> None:
+    """Take the stops in ``WRONG_STOPS`` out of the paths of their variants.
+
+    Takes time in proportion to the size of the tables.
+    """
+    unused = set(WRONG_STOPS)
+    for container in CONTAINERS:
+        wrong = {
+            route["pathAttributeId"]: WRONG_STOPS[name]
+            for route in tables[container, "Route"]
+            if (name := route["pathAttributeName"].strip()) in WRONG_STOPS
+        }
+        names = {
+            stop["Id"]: stop["nameZh"].strip()
+            for stop in tables[container, "Stop"]
+        }
+        details = tables[container, "PathDetail"]
+        kept = [
+            detail
+            for detail in details
+            if names.get(detail["stopId"])
+            not in wrong.get(detail["pathAttributeId"], ())
+        ]
+        if len(kept) < len(details):
+            unused -= {
+                name for name in unused if WRONG_STOPS[name] in wrong.values()
+            }
+        tables[container, "PathDetail"] = kept
+    if unused:  # The source may have been corrected.
+        print(f"Nothing to remove for {sorted(unused)}")
 
 
 def natural_key(name: str) -> tuple[bool, list[tuple[bool, int, str]]]:
@@ -531,6 +704,14 @@ def build_route_info(
     return result
 
 
+def share_end(service: Service, name: str) -> None:
+    """Let the way back start at the stop where the way there ends."""
+    for there, back in ((0, 1), (1, 0)):
+        end, (stops, _) = service.ways[there][0][-1], service.ways[back]
+        if end.name == name != stops[0].name:
+            stops.insert(0, end)
+
+
 def collect_services(
     tables: Tables,
     routes: list[str],
@@ -542,6 +723,10 @@ def collect_services(
     ``lists`` is the result of ``build_variant_lists``.
     """
     index = {route: i for i, route in enumerate(routes)}
+    loops: dict[str, frozenset[str]] = defaultdict(frozenset)
+    for stops, names in LOOPS:
+        for name in names:
+            loops[name] |= stops  # Some routes have a loop at both ends.
     services = []
     for container in CONTAINERS:
         locations = {
@@ -579,7 +764,12 @@ def collect_services(
             known = lists.get(route) or [["", sorted(variants), [0], [0]]]
             for number, (label, ids, *ways) in enumerate(known):
                 service = Service(
-                    route, label, number if route in lists else None, {}
+                    route,
+                    label,
+                    number if route in lists else None,
+                    {},
+                    loops[routes[route]],
+                    CIRCLES.get(routes[route], ""),
                 )
                 for direction, way in enumerate(ways):
                     # Some of these variants only have the end of a trip.
@@ -594,6 +784,8 @@ def collect_services(
                         stops,
                         [list(map(to_metres, decode(line))) for line in lines],
                     )
+                if routes[route] in SHARED_ENDS and len(service.ways) == 2:
+                    share_end(service, SHARED_ENDS[routes[route]])
                 if service.ways:
                     services.append(service)
     return services
@@ -809,6 +1001,7 @@ def main() -> None:
         waiting = pool.submit(fetch_roads)
         tables = fetch_all()
         roads = waiting.result()
+    remove_wrong_stops(tables)
     variants = build_variants(tables)
     data, stop_ids = build_stops(tables, variants)
     shapes, single_shapes = build_shapes(tables, data["routes"])

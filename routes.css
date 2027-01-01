@@ -228,10 +228,14 @@
   text-combine-upright: all;
 }
 
-.drawing .name {
-  font-size: 14px;
+.drawing .name,
+.drawing .road {
   /* Lines of other branches may pass behind. */
   text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 0 3px #fff;
+}
+
+.drawing .name {
+  font-size: 14px;
 }
 
 .drawing .name > span,

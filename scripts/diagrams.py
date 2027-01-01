@@ -16,7 +16,9 @@ into a common order of stops:
    own, a virtual stop named after the roads. Buses there do not pass the stops
    on the streets below or beside them.
 5. Where the buses run around some blocks at an end of the line, a turning
-   point without a name connects both sides of that loop.
+   point without a name connects both sides of that loop. Where the source does
+   not show that, the stops on the loop are given (see ``complete_loop``).
+   The stops where circular lines start can be given, too (``join_circle``).
 
 The result is a directed acyclic graph, given by the order of the nodes and the
 nodes of every trip. ``diagram.js`` draws it.
@@ -103,6 +105,11 @@ class Service:
     variant: int | None
     # Direction -> stops and lines of the shape.
     ways: dict[int, tuple[list[Stop], list[Line]]]
+    # Names of the stops on loops at the ends, where the buses turn.
+    loops: frozenset[str] = frozenset()
+    # Name of the stop where a circular line starts and ends, if it is to be
+    # drawn as a ring.
+    start: str = ""
 
 
 def family_of(route: str) -> str:
@@ -137,6 +144,9 @@ class Trip:
     # whether this is that trip. See ``split_overlap``.
     is_cut: bool = False
     is_rest: bool = False
+    # What the last stops of the buses are called if these are on a loop that
+    # leads to the way back. See ``complete_loop``.
+    loop: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         self.roads = self.roads or [""] * len(self.points)
@@ -166,6 +176,7 @@ class Trip:
             self.roads[::-1],
             self.is_cut,
             self.is_rest,
+            self.loop,
         )
 
     def cut(self, first: int, last: int) -> Trip:
@@ -267,6 +278,7 @@ class Trip:
             self.roads,
             self.is_cut,
             self.is_rest,
+            self.loop,
         )
 
     def is_along(self, stop: int, position: Position) -> bool:
@@ -686,7 +698,10 @@ class Diagram:
                 continue
             trips = [trip for trip, _ in parts]
             for end in (0, -1):
-                if not any(is_cut_at(trip, end) for trip in trips):
+                if not any(
+                    is_cut_at(trip, end) or find_loop_at(trip, end)
+                    for trip in trips
+                ):
                     self._join(there[0], back[0], end, ranks)
 
     @staticmethod
@@ -711,6 +726,47 @@ class Diagram:
             chain.insert(0, link)
         else:
             chain.append(link)
+
+    def open_circle(self, service: int) -> None:
+        """Keep both halves of a circular line apart.
+
+        Takes out the nodes that the buses pass on one half but serve on the
+        other one, so that they become a ring. Other services on the same road
+        as the first half then skip them, too. Takes O(n) time for n links in
+        all chains.
+        """
+        halves = [
+            (trip, chain)
+            for trip, chain in zip(self.trips, self.chains)
+            if trip.service == service
+        ]
+        if len(halves) != 2:
+            return
+        for (_, chain), (trip, other) in (halves, halves[::-1]):
+            served = {
+                id(link.node)
+                for link in other
+                if link.stop is not None and link.stop not in trip.silent
+            }
+            passed = {
+                id(link.node)
+                for link in chain
+                if link.stop is None and id(link.node) in served
+            }
+            chain[:] = [link for link in chain if id(link.node) not in passed]
+            left = {id(link.node) for link in chain}
+            for links in self.chains:
+                if links is other:
+                    continue
+                links[:] = [
+                    link
+                    for i, link in enumerate(links)
+                    if link.stop is not None
+                    or id(link.node) not in passed
+                    or not 0 < i < len(links) - 1
+                    or id(links[i - 1].node) not in left
+                    or id(links[i + 1].node) not in left
+                ]
 
     def close_loops(self) -> None:
         """Let both directions meet beyond the last stops of a loop.
@@ -772,6 +828,16 @@ class Diagram:
         if any(is_cut_at(self.trips[number], end) for number in (m, n)):
             return None  # The loop is complete already.
         one, two = self.chains[m], self.chains[n]
+        for number, chain in ((m, two), (n, one)):
+            loop = find_loop_at(self.trips[number], end)
+            if loop:
+                # The way back starts behind all of these stops.
+                chain[:] = [
+                    link
+                    for link in chain
+                    if link.stop is not None or link.node.key not in loop
+                ]
+                return False
         a, b = one[end], two[end]
         if a.node is b.node:
             is_served = [
@@ -996,6 +1062,82 @@ def is_cut_at(trip: Trip, end: int) -> bool:
     return trip.is_cut and trip.forward == (end == -1)
 
 
+def find_loop_at(trip: Trip, end: int) -> frozenset[str]:
+    """Return the names of the stops on a given loop at one end of a trip."""
+    return trip.loop if trip.forward == (end == -1) else frozenset()
+
+
+def complete_loop(
+    there: Trip, back: Trip, names: frozenset[str]
+) -> tuple[Trip, Trip] | None:
+    """Put all stops of a loop at the end of a line on the way there.
+
+    The source divides such loops anywhere between the two directions, or even
+    leaves out that the buses turn there. ``names`` are the stops on the loop.
+    Both trips are in driving order. Returns None if they do not meet on this
+    loop. Takes O(n) time for n points and stops.
+    """
+    loop = frozenset(map(normalize, names))
+    count = 0  # Stops on the loop that the way back starts with.
+    while count < len(back.stops) - 2 and back.keys[count] in loop:
+        count += 1
+    own = 0  # Those that the way there ends with.
+    while own < len(there.stops) - 2 and there.keys[-1 - own] in loop:
+        own += 1
+    if count + own == 0:
+        return None
+    if count:
+        # The same stop may end one way and start the other one.
+        first = int(back.keys[0] == there.keys[-1])
+        if first < count:
+            there = there.extend(back.cut(first, count - 1))
+        start = back.spots[count - 1]
+        points, roads = back.points[start:], back.roads[start:]
+        offset = -start
+    else:
+        # The first stop is farther along. Until there, the buses take the road
+        # on which they came.
+        last = there.spots[-1 - own]
+        position = back.points[0]
+        nearest = min(
+            range(last + 1),
+            key=lambda i: math.dist(there.points[i], position),
+        )
+        points = there.points[nearest : last + 1][::-1] + back.points
+        roads = there.roads[nearest : last + 1][::-1] + back.roads
+        offset = last + 1 - nearest
+    rest = Trip(
+        back.service,
+        back.direction,
+        back.forward,
+        back.stops[count:],
+        points,
+        [spot + offset for spot in back.spots[count:]],
+        roads=roads,
+        loop=back.loop,  # There may be another loop at the other end.
+    )
+    return replace(there, loop=loop), rest
+
+
+def join_circle(ways: dict[int, Trip], start: str) -> dict[int, Trip]:
+    """Join the two directions of a circular line to one trip.
+
+    It starts and ends at the stop ``start``. Returns the same ways if they do
+    not form such a circle. Takes O(n) time for n points and stops.
+    """
+    key = normalize(start)
+    for first, second in ((0, 1), (1, 0)):
+        if len(ways) != 2:
+            break
+        there, back = ways[first], ways[second]
+        if there.keys[0] == key == back.keys[-1]:
+            # The same stop may end one way and start the other one.
+            skipped = int(there.keys[-1] == back.keys[0])
+            rest = back.cut(skipped, len(back.stops) - 1)
+            return {first: there.extend(rest)}
+    return ways
+
+
 def split_overlap(trip: Trip, other: Trip) -> list[Trip]:
     """Split off the last stops of a trip if the other direction repeats them.
 
@@ -1116,7 +1258,20 @@ def build_diagram(
         forward = True  # What to prefer for the next way.
         trips: list[Trip] = []
         rests: list[Trip] = []
-        if len(ways) == 2 and all(
+        loops = services[number].loops
+        has_loop = False
+        if services[number].start:
+            ways = join_circle(ways, services[number].start)
+            has_loop = len(ways) == 1
+        if loops and len(ways) == 2:
+            for a, b in (list(ways), list(ways)[::-1]):
+                completed = complete_loop(ways[a], ways[b], loops)
+                if completed:
+                    ways[a], ways[b] = completed
+                    has_loop = True
+        if has_loop:
+            pass  # The ends are known already.
+        elif len(ways) == 2 and all(
             len(fold(trip, may_be_open=False)) == 1 for trip in ways.values()
         ):
             for a, b in ((0, 1), (1, 0)):
@@ -1157,6 +1312,7 @@ def build_diagram(
             len(trips) == 2
             and trips[0].forward != trips[1].forward
             and not rests
+            and not has_loop
         ):
             trips = refold(diagram, trips)
         for trip in trips:
@@ -1171,6 +1327,9 @@ def build_diagram(
             )
     diagram.join_ends()
     diagram.straighten()
+    for number, service in enumerate(services):
+        if service.start:
+            diagram.open_circle(number)
     diagram.close_loops()
     return diagram
 
