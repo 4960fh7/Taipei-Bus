@@ -32,7 +32,17 @@
   <main id="map"></main>
   <div id="pinned" class="box draggable" role="status" hidden></div>
   <div id="selected-route" class="box draggable" role="status" hidden></div>
-  <button id="plan-button" class="maplibregl-ctrl" type="button">路線規劃</button>
+  <!-- app.js moves these onto the map. Until then they must not take space. -->
+  <div hidden>
+    <button id="plan-button" class="maplibregl-ctrl" type="button">路線規劃</button>
+    <details id="layers" class="maplibregl-ctrl">
+      <summary>圖層</summary>
+      <div>
+        <label><input type="checkbox" value="stops" checked>站牌</label>
+        <label><input type="checkbox" value="names" checked>站名</label>
+      </div>
+    </details>
+  </div>
   <div id="planner" class="box draggable" hidden></div>
   <div id="spot" class="box" role="status" hidden></div>
   <div id="tooltip" class="box" role="tooltip" hidden></div>

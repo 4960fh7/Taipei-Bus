@@ -85,6 +85,7 @@
   const EDGE = 8; // Minimum gap between a box and the window edge.
   const CORNER_GAP = 14; // Between the route box and the edges of the map.
   const DRAG_THRESHOLD = 4;
+  const HIDDEN_KEY = "hidden-layers"; // In the storage of the browser.
   const MAX_ARRIVALS = 6; // Buses in the box of a stop without scrolling.
   const ROUTE_PADDING = 40; // Between a selected route and the map edges.
   // The map stays if nothing on it would move by more pixels than this. Less
@@ -144,6 +145,7 @@
   const routeBox = document.getElementById("selected-route");
   const planBox = document.getElementById("planner");
   const planButton = document.getElementById("plan-button");
+  const layerMenu = document.getElementById("layers");
   const spotBox = document.getElementById("spot"); // At no stop in particular.
 
   const bounds = stops.reduce(
@@ -374,6 +376,7 @@
       source: "marked-stops",
       paint: dotPaint(MARK_COLOR, 2.5),
     });
+    updateStopLayer();
     updateCircles();
     drawSelection(); // Something may have been selected while loading.
   });
@@ -486,15 +489,33 @@
     );
   }
 
+  // What the user has switched off: "stops", "names". The stops and names of a
+  // selected route or connection do not count as "stops".
+  const hiddenLayers = new Set(readHiddenLayers());
+
+  function readHiddenLayers() {
+    try {
+      return localStorage.getItem(HIDDEN_KEY)?.split(",").filter(Boolean) ?? [];
+    } catch {
+      return []; // The browser may not allow any storage.
+    }
+  }
+
+  function updateStopLayer() {
+    if (!map.getLayer("stops")) return;
+    const visibility = hiddenLayers.has("stops") ? "none" : "visible";
+    map.setLayoutProperty("stops", "visibility", visibility);
+  }
+
   /** Return the index of the stop nearest to a map pixel, or null. */
   function findStop({ x, y }) {
-    if (!map.getLayer("stops")) return null;
+    if (!map.getLayer("route-stops")) return null;
     const hits = map.queryRenderedFeatures(
       [
         [x - HIT_RADIUS, y - HIT_RADIUS],
         [x + HIT_RADIUS, y + HIT_RADIUS],
       ],
-      { layers: ["stops"] },
+      { layers: ["stops", "route-stops"] },
     );
     let nearest = null;
     let shortest = Infinity;
@@ -1697,7 +1718,11 @@
     if (!source) return;
     const zoom = map.getZoom();
     const journey = shownJourney();
-    if (selectedRoute === null && journey === null && zoom < LABEL_ZOOM) {
+    const isPlain = selectedRoute === null && journey === null;
+    const hasNoLabels =
+      hiddenLayers.has("names") ||
+      (isPlain && (zoom < LABEL_ZOOM || hiddenLayers.has("stops")));
+    if (hasNoLabels) {
       if (placed.places.size > 0) source.setData(toCollection([]));
       placed = { zoom: null, area: null, places: new Map() };
       return;
@@ -1740,7 +1765,9 @@
       const important = onRoute === null || onRoute.has(label.id);
       const extra = onRoute !== null && important ? ROUTE_DOT_EXTRA : 0;
       const full = radius + extra + 1.5; // With the white outline.
-      dots.push({ x, y, radius: full, important });
+      if (important || !hiddenLayers.has("stops")) {
+        dots.push({ x, y, radius: full, important });
+      }
       // The box of the pinned stop already shows its name.
       if (important && label.id !== pinned) {
         const { id } = label;
@@ -2196,6 +2223,26 @@
     { onAdd: () => planButton, onRemove: () => planButton.remove() },
     "top-right",
   );
+  // In the corner that stays free next to the planner on phones.
+  map.addControl(
+    { onAdd: () => layerMenu, onRemove: () => layerMenu.remove() },
+    "bottom-left",
+  );
+  for (const input of layerMenu.querySelectorAll("input")) {
+    input.checked = !hiddenLayers.has(input.value);
+  }
+  layerMenu.addEventListener("change", ({ target }) => {
+    if (target.checked) hiddenLayers.delete(target.value);
+    else hiddenLayers.add(target.value);
+    try {
+      localStorage.setItem(HIDDEN_KEY, [...hiddenLayers].join());
+    } catch {
+      // It still applies until the page is closed.
+    }
+    updateStopLayer();
+    updateLabels(true);
+  });
+
   planButton.addEventListener("click", () => {
     planned.isOpen = true;
     showPlan();

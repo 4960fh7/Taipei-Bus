@@ -814,6 +814,71 @@ h1 {
   color: #66718a;
 }
 
+/* Opens upwards from the lower corner of the map. */
+#layers {
+  position: relative;
+  color: var(--brand);
+  font: 700 15px var(--font);
+}
+
+#layers summary,
+#layers > div {
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(23 35 59 / 25%), 0 4px 14px rgb(23 35 59 / 18%);
+}
+
+#layers summary {
+  padding: 0 14px;
+  line-height: 36px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+#layers summary::-webkit-details-marker {
+  display: none;
+}
+
+#layers summary:hover,
+#layers[open] summary {
+  background: #dfe8f8;
+}
+
+#layers summary:focus-visible {
+  outline: 3px solid #ff7a00;
+}
+
+#layers > div {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  padding: 6px;
+  white-space: nowrap;
+}
+
+#layers label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 14px 8px 8px;
+  border-radius: 6px;
+  color: var(--ink);
+  font-weight: 400;
+  cursor: pointer;
+}
+
+#layers label:hover {
+  background: #eef2f9;
+}
+
+#layers input {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--brand);
+}
+
 #plan-button {
   height: 36px;
   padding: 0 14px;
