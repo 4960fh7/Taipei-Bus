@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from corrections import (
+    BYPASSES,
     CIRCLES,
     DIVIDED_WAYS,
     EXTRA_VARIANTS,
@@ -90,7 +91,9 @@ from marks import find_bridges, mark_services
 from road_names import RoadMap, Way, fetch_roads, read_address
 from route_info import NONE, UNKNOWN, describe_route, read_schedules
 from variant_labels import (
+    MAIN_LABEL,
     MIN_STOPS,
+    NO_HOSPITAL,
     describe_service,
     label_variants,
     list_variants,
@@ -298,6 +301,81 @@ def merge_wrong_variants(tables: Tables) -> None:
         ]
     if unused:  # The source may have been corrected.
         print(f"Nothing to merge for {sorted(unused)}")
+
+
+def add_bypasses(tables: Tables) -> None:
+    """Add the variants in ``BYPASSES`` that leave out the hospital.
+
+    Their IDs are the negative ones of the variants that they are made from.
+    Takes time in proportion to the size of the tables.
+    """
+    unused = set(BYPASSES)
+    for container in CONTAINERS:
+        routes = tables[container, "Route"]
+        found = {  # Variant -> name.
+            route["pathAttributeId"]: name
+            for route in routes
+            if (name := route["pathAttributeName"].strip()) in BYPASSES
+        }
+        if not found:
+            continue
+        by_route = {  # Route ID -> variant.
+            route["Id"]: route["pathAttributeId"]
+            for route in routes
+            if route["pathAttributeId"] in found
+        }
+        stops = {
+            stop["Id"]: (stop["routeId"], int(stop["goBack"]), stop)
+            for stop in tables[container, "Stop"]
+        }
+        details: list[Record] = []
+        for detail in tables[container, "PathDetail"]:
+            route, direction, stop = stops.get(detail["stopId"], (0, 0, None))
+            if stop is None or route not in by_route:
+                details.append(detail)
+                continue
+            variant = by_route[route]
+            bypass = BYPASSES[found[variant]]
+            place = direction, stop["nameZh"].strip()
+            if place not in bypass.added:
+                details.append(detail)
+            if detail["pathAttributeId"] != variant:
+                continue
+            if place in bypass.skipped:
+                unused.discard(found[variant])
+            else:
+                details.append(detail | {"pathAttributeId": -variant})
+        tables[container, "PathDetail"] = details
+        tables[container, "Route"] = routes + [
+            route
+            | {
+                "pathAttributeId": -route["pathAttributeId"],
+                "pathAttributeName": found[route["pathAttributeId"]]
+                + NO_HOSPITAL,
+            }
+            for route in routes
+            if route["pathAttributeId"] in found
+        ]
+        shapes = tables[container, "BusShape"]
+        known = {shape["SubRouteID"] for shape in shapes}
+        # The shape of the route is that of the buses to the hospital.
+        tables[container, "BusShape"] = shapes + [
+            shape | {"SubRouteID": variant}
+            for shape in shapes
+            if shape["SubRouteID"] == -1
+            and (variant := by_route.get(shape["RouteID"])) is not None
+            and variant not in known
+            and not BYPASSES[found[variant]].added
+        ]
+    if unused:  # The source may have been corrected.
+        print(f"Nothing to leave out for {sorted(unused)}")
+
+
+def hide_main_label(variants: list[list[Any]]) -> None:
+    """Do not name the buses that pass the hospital if all others do not."""
+    for _, texts, _ in variants:
+        if set(texts) == {MAIN_LABEL, NO_HOSPITAL}:
+            texts[texts.index(MAIN_LABEL)] = ""
 
 
 def natural_key(name: str) -> tuple[bool, list[tuple[bool, int, str]]]:
@@ -716,11 +794,26 @@ def build_route_info(
                         if number in ids:
                             ids.remove(number)
                     groups[labels.index(owner)].append(number)
+            hours = next(
+                (
+                    bypass.hours
+                    for number, record in by_variant.items()
+                    if -number in by_variant
+                    and (
+                        bypass := BYPASSES.get(
+                            record["pathAttributeName"].strip()
+                        )
+                    )
+                ),
+                None,
+            )
             result[route] = describe_route(
                 next(iter(by_variant.values())),
                 groups or [sorted(by_variant)],
                 schedules,
                 directions,
+                labels.index(NO_HOSPITAL) if NO_HOSPITAL in labels else None,
+                hours,
             )
     return result
 
@@ -1171,7 +1264,9 @@ def main() -> None:
     merge_wrong_variants(tables)
     # The buses and their stops have the IDs from before.
     live_variants = build_variants(tables)
+    hide_main_label(live_variants)
     split_routes(tables)
+    add_bypasses(tables)
     variants = build_variants(tables)
     data, stop_ids = build_stops(tables, variants)
     shapes, single_shapes = build_shapes(tables, data["routes"])

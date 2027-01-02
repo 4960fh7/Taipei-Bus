@@ -13,10 +13,10 @@ is meant, as in ``"592 延耕莘醫院"``.
 from __future__ import annotations
 
 from collections.abc import Mapping, Set
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TypeVar
 
-from variant_labels import MAIN_LABEL
+from variant_labels import MAIN_LABEL, NO_HOSPITAL
 
 T = TypeVar("T")
 THERE, BACK = 0, 1
@@ -200,6 +200,8 @@ MERGED_WAYS = {
 VARIANT_LABELS = {
     "260區往陽明山": "經花鐘",
     "303區平等里往衛星電臺": "往返衛星電臺至平等里",
+    "521經三總": MAIN_LABEL,
+    "551不繞駛行善路不經金龍禪寺不經三總": NO_HOSPITAL,  # See BYPASSES.
     "595新民去": "新民順向",
     "595新民返": "新民反向",
     "595新春去": "新春順向",
@@ -214,6 +216,7 @@ VARIANT_LABELS = {
     "886繞水湳洞遊客中心瑞芳": "繞水湳洞遊客中心",
     "886繞水湳洞遊客中心和美國小": "繞水湳洞遊客中心",
     "886繞威遠廟瑞芳": "繞威遠廟",
+    "903經三總": MAIN_LABEL,
     "917延活動專車(返程不停靠)": "延活動專車",
     "918返程不繞黎明與三民路": "去程繞黎明",
     "1717(捷運台大醫院站發經捷運劍潭站經小油坑服務站)": (
@@ -258,6 +261,7 @@ VARIANT_LABELS = {
     "紅68返程經中鼎大樓": "經中鼎大樓",
     "綠11不經公訓正門": MAIN_LABEL,
     "藍5去程不上山往MRT市府": "不上山",
+    "藍20經三總": MAIN_LABEL,
     "藍26往捷運市政府": MAIN_LABEL,
     "通勤7中研院發": MAIN_LABEL,
 }
@@ -292,19 +296,56 @@ EXTRA_VARIANTS = {
         ),
         Extra("經中山樓"),
     ),
+}
+
+
+@dataclass(frozen=True)
+class Bypass:
+    """How the buses run that do not pass the Tri-Service General Hospital.
+
+    Attributes:
+        skipped: Stops that they leave out, with the direction.
+        added: Stops where only they stop.
+        hours: When the other buses pass the hospital.
+    """
+
+    skipped: frozenset[tuple[int, str]]
+    added: frozenset[tuple[int, str]] = frozenset()
+    hours: tuple[str, str] = ("0800", "2130")
+
+
+_HOSPITAL = Bypass(frozenset({(THERE, "三總內湖站"), (BACK, "三總內湖站")}))
+# Same, if they only leave Minquan East Road to get to the hospital.
+_HOSPITAL_ROAD = Bypass(
+    frozenset(
+        (way, name)
+        for way in (THERE, BACK)
+        for name in ("三總內湖站", "三總內湖站(急診部)", "國防醫學中心")
+    )
+)
+
+# Routes that only pass the hospital by day, usually from 08:00 to 21:30,
+# although the source does not tell the other buses apart: the name of the
+# ordinary variant there. The others become the variant ``NO_HOSPITAL``. The
+# stops that they leave out are those of 521 and 藍20 or of 903, which have
+# such a variant in the source, and for 市民小巴10 those in its remarks. The
+# hours also come from the remarks; they are shown in a single way.
+BYPASSES = {
+    "0東": _HOSPITAL,
+    "28": _HOSPITAL,
+    "278": _HOSPITAL,
+    "284": _HOSPITAL,
+    "551不繞駛行善路不經金龍禪寺": _HOSPITAL,
     # The source lists the stops of both ways back one after the other.
-    "617": (
-        Extra(
-            MAIN_LABEL,
-            frozenset({(BACK, "福華商場")}),
-            frozenset({(BACK, "國防醫學中心")}),
-        ),
-        Extra(
-            "不進入三總院區",
-            frozenset({(BACK, "三總內湖站"), (BACK, "國防醫學中心")}),
-            frozenset({(BACK, "國防醫學大學"), (BACK, "福華商場")}),
-        ),
+    "617": Bypass(
+        frozenset({(BACK, "三總內湖站"), (BACK, "國防醫學中心")}),
+        frozenset({(BACK, "福華商場")}),
     ),
+    "645": _HOSPITAL_ROAD,
+    "645副": replace(_HOSPITAL_ROAD, hours=("0800", "1800")),
+    "市民小巴10": _HOSPITAL_ROAD,
+    "紅29": _HOSPITAL,
+    "藍27": _HOSPITAL,
 }
 
 # Stops that the source lists in the wrong order, by route and direction.

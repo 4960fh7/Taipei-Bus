@@ -4,6 +4,9 @@ The source gives the fare, its buffer zone and the first and last bus once for
 every route. The departures come from two tables, by variant and day of the
 week: ``TimeTable`` has single departures, ``SemiTimeTable`` periods in which
 the buses run at a certain headway. Many variants use both.
+
+Some routes only pass the hospital in Neihu at certain hours. If the source
+does not tell which departures do, a remark has the hours instead.
 """
 
 from __future__ import annotations
@@ -43,6 +46,8 @@ MISSING_FARES = {
 SAME_FARES = {"二段票": "兩段票"}
 # Remarks that only repeat that there are no buses.
 NO_SERVICE_REMARK = re.compile("(例?假日|平常?日)停駛")
+# Parts of remarks that say when the buses pass the hospital, in many ways.
+HOSPITAL_REMARK = re.compile("三總|三軍總醫院")
 
 NIGHT = 3 * 60  # Departures before 03:00 belong to the day before.
 DAY = 24 * 60
@@ -105,11 +110,18 @@ def name_days(days: Set[int]) -> str:
     return "週" + "、".join(names)
 
 
-def describe_periods(periods: Iterable[Period]) -> list[str]:
+def describe_periods(
+    periods: Iterable[Period], is_whole: bool = True
+) -> list[str]:
     """Return one line for every headway, with its periods.
 
     The headway that applies longest comes last, as "其他時段" if the periods
     follow each other without a gap. Takes O(n log n) time for n periods.
+
+    Args:
+        periods: The periods of a day.
+        is_whole: Whether they can be left out if they are clear from the first
+            and the last departure.
     """
     ordered = sorted(periods)
     by_headway: dict[tuple[int, int], list[tuple[int, int]]] = {}
@@ -119,11 +131,13 @@ def describe_periods(periods: Iterable[Period]) -> list[str]:
             spans[-1] = spans[-1][0], end
         else:
             spans.append((start, end))
-    if len(by_headway) == 1:
+    if is_whole and len(by_headway) == 1:
         ((headway, spans),) = by_headway.items()
         if len(spans) == 1:
             return [format_headway(*headway)]
-    seamless = all(a[1] == b[0] for a, b in zip(ordered, ordered[1:]))
+    seamless = is_whole and all(
+        a[1] == b[0] for a, b in zip(ordered, ordered[1:])
+    )
     usual = max(
         by_headway,
         key=lambda h: sum(end - start for start, end in by_headway[h]),
@@ -149,16 +163,32 @@ def describe_departures(departures: Iterable[int]) -> str:
     return f"約{headway}，共 {len(times)} 班"
 
 
-def describe_schedule(schedule: Schedule) -> tuple[str, list[str]]:
-    """Return the first to last departure of a day, and further lines."""
+def describe_schedule(
+    schedule: Schedule, pause: tuple[int, int] | None = None
+) -> tuple[str, list[str]]:
+    """Return the first to last departure of a day, and further lines.
+
+    Args:
+        schedule: The departures, at least one.
+        pause: Time in which other buses run instead. If all departures are
+            before or after it, both parts get a first and a last departure.
+    """
     departures, periods = schedule.departures, schedule.periods
     if not periods and len(departures) <= 2:
         return "、".join(map(format_time, sorted(departures))), []
-    span = format_span(
-        min([*departures, *(period[0] for period in periods)]),
-        max([*departures, *(period[1] for period in periods)]),
+    spans = [(time, time) for time in departures]
+    spans += [(start, end) for start, end, *_ in periods]
+    parts = [spans]
+    if pause is not None:
+        before = [span for span in spans if span[1] <= pause[0]]
+        after = [span for span in spans if span[0] >= pause[1]]
+        if before and after and len(before) + len(after) == len(spans):
+            parts = [before, after]
+    span = "、".join(
+        format_span(min(start for start, _ in part), max(e for _, e in part))
+        for part in parts
     )
-    lines = describe_periods(periods) if periods else []
+    lines = describe_periods(periods, len(parts) == 1) if periods else []
     if departures:
         text = describe_departures(departures)
         lines.append(f"固定班次 {text}" if periods else text)
@@ -194,10 +224,30 @@ def read_schedules(
     return result
 
 
+def find_pause(
+    ids: Iterable[int],
+    schedules: Mapping[int, Mapping[int, Schedule]],
+    day: int,
+) -> tuple[int, int] | None:
+    """Return the first and the last departure of some variants on a day."""
+    times = [
+        time
+        for number in ids
+        if (schedule := schedules.get(number, {}).get(day))
+        for span in (
+            *((time, time) for time in schedule.departures),
+            *(period[:2] for period in schedule.periods),
+        )
+        for time in span
+    ]
+    return (min(times), max(times)) if times else None
+
+
 def describe_variant(
     ids: Iterable[int],
     schedules: Mapping[int, Mapping[int, Schedule]],
     directions: Mapping[int, int],
+    others: Sequence[int] = (),
 ) -> list[Row]:
     """Return the schedule of a variant, which may have several source IDs.
 
@@ -205,6 +255,7 @@ def describe_variant(
         ids: IDs of the variant in the source.
         schedules: Result of ``read_schedules``.
         directions: Directions in which the buses run, by ID.
+        others: IDs of the variants that run instead at certain hours.
     """
     merged: dict[int, dict[int, Schedule]] = defaultdict(
         lambda: defaultdict(Schedule)
@@ -236,9 +287,12 @@ def describe_variant(
         for day in by_day:
             days[by_day[day].key()].add(day)
         rows += [
-            (min(same), (bits, name_days(same), *describe_schedule(schedule)))
+            (first, (bits, name_days(same), *describe_schedule(*schedule)))
             for same in days.values()
-            for schedule in [by_day[min(same)]]
+            for first in [min(same)]
+            for schedule in [
+                (by_day[first], find_pause(others, schedules, first))
+            ]
         ]
     rows.sort(key=lambda row: row[0])  # Keeps the order of the directions.
     return [row for _, row in rows]
@@ -327,6 +381,20 @@ def list_remarks(workday: str, holiday: str) -> list[str]:
     return result
 
 
+def remove_hospital(remark: str) -> str:
+    """Leave out what a remark says about the hospital."""
+    parts = re.split("[；，]", remark)
+    return "；".join(p for p in parts if not HOSPITAL_REMARK.search(p))
+
+
+def describe_hospital(hours: tuple[str, str]) -> str:
+    """Return the remark for a route that passes the hospital at some hours."""
+    first, last = map(parse_time, hours)
+    if first is None or last is None:
+        raise ValueError(f"Invalid hours: {hours}")
+    return f"僅 {format_span(first, last)} 行經三總"
+
+
 def describe_fare(route: Record) -> tuple[str, str]:
     """Return the fare of a route and its buffer zone."""
     name = route["nameZh"].strip()
@@ -345,6 +413,8 @@ def describe_route(
     groups: Sequence[Sequence[int]],
     schedules: Mapping[int, Mapping[int, Schedule]],
     directions: Mapping[int, int],
+    bypass: int | None = None,
+    hours: tuple[str, str] | None = None,
 ) -> list[Any]:
     """Return everything that the page shows about a route.
 
@@ -353,22 +423,41 @@ def describe_route(
         groups: Source IDs of every variant.
         schedules: Result of ``read_schedules``.
         directions: Directions in which the buses run, by source ID.
+        bypass: Index of the variant that does not pass the hospital.
+        hours: When the others pass it, if the source does not tell the
+            departures of these variants apart.
 
     Returns:
         ``[fare, buffer zone, first and last buses, remarks on them,
         headways, remarks on them]``. The headways have a list of rows for
-        every variant.
+        every variant, or None if its departures are among the others.
     """
     fare, buffer = describe_fare(route)
     days = {day for ids in groups for i in ids for day in schedules.get(i, ())}
-    headways = [describe_variant(ids, schedules, directions) for ids in groups]
+    headways: list[list[Row] | None] = []
+    for i, ids in enumerate(groups):
+        others = [n for own in groups if own is not ids for n in own]
+        headways.append(
+            describe_variant(
+                ids, schedules, directions, others if i == bypass else ()
+            )
+        )
     if len(headways) == 1 and not headways[0]:
         headways = [describe_headways(route)]
+    remarks = [
+        [route["busTimeDesc"], route["holidayBusTimeDesc"]],
+        [route["headwayDesc"], route["holidayHeadwayDesc"]],
+    ]
+    notes = []
+    if bypass is not None and hours is not None:
+        headways[bypass] = None
+        remarks = [list(map(remove_hospital, pair)) for pair in remarks]
+        notes = [describe_hospital(hours)]
     return [
         fare,
         buffer,
         describe_ends(route, days),
-        list_remarks(route["busTimeDesc"], route["holidayBusTimeDesc"]),
+        list_remarks(*remarks[0]),
         headways,
-        list_remarks(route["headwayDesc"], route["holidayHeadwayDesc"]),
+        notes + list_remarks(*remarks[1]),
     ]

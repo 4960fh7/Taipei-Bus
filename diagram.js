@@ -78,6 +78,7 @@
   const DASH = 8;
   const DASH_GAP = 5;
   const MAIN_LABEL = "主線";
+  const NO_HOSPITAL = "不經三總"; // See scripts/variant_labels.py.
   const MARK_TITLES = { end: "起迄點", buffer: "分段點或緩衝區" };
   const SVG = "http://www.w3.org/2000/svg";
 
@@ -127,7 +128,8 @@
 
   /**
    * Name of a set of services, such as "212直、212夜". A route whose main line
-   * is among them is only called by its name.
+   * is among them is only called by its name. All buses that do not pass the
+   * hospital have the same name, whatever their route.
    */
   function describeServices(chosen, services, routes) {
     const byRoute = new Map();
@@ -147,6 +149,9 @@
       );
     });
     const all = names.join("、");
+    if ([...chosen].every((i) => services[i][1] === NO_HOSPITAL)) {
+      return { text: NO_HOSPITAL, title: all };
+    }
     const text =
       names.length > 1 && all.length > MAX_TAG
         ? `${names[0]} 等 ${names.length} 種`

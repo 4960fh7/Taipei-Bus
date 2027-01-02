@@ -99,6 +99,92 @@
     return { text, urgency, isStatus: false };
   }
 
+  // Directions in the texts about buffer zones, such as "(往)" or "返程:".
+  const WAY = /\(([去往返][^()]{0,4})\)|([去往返]程)[:：]?/y;
+  const WAY_NAMES = { 去: "去程", 往: "去程", 往程: "去程", 返: "返程" };
+  const NUMBER = /\d\.(?!\d)/y;
+  // Some texts give the fares between places, which belong together.
+  const FARE = /段票(?![^(]*\))/;
+
+  /**
+   * Split the text about the buffer zones of a route: one for every zone or
+   * boundary, each with its direction. The source has no fixed format.
+   *
+   * @param {string} text Such as "(往)A－B、(返)C" or "1.A-B 2.C".
+   * @returns {string[]} Such as ["去程：A－B", "返程：C"].
+   */
+  function splitZones(text) {
+    const separator = FARE.test(text) ? /；/ : /[、，,；;\s]/;
+    const source = text
+      .replace(/[「」]/g, "")
+      .replace(/\s*([-－─～→–—])\s*/g, "$1");
+    const zones = [];
+    let way = "";
+    let zone = "";
+    let depth = 0; // Of brackets.
+    const finish = (own) => {
+      // Such as "往程(A-B)", but not "A(B)-C(D)".
+      const name = zone.replace(/^\(((?:[^()]|\([^()]*\))*)\)$/, "$1").trim();
+      if (name !== "") zones.push(own === "" ? name : `${own}：${name}`);
+      zone = "";
+    };
+    const match = (pattern, at) => {
+      pattern.lastIndex = at;
+      return pattern.exec(source);
+    };
+    let at = 0;
+    while (at < source.length) {
+      const found = depth === 0 ? match(WAY, at) : null;
+      const number = depth === 0 && zone === "" ? match(NUMBER, at) : null;
+      if (found !== null) {
+        at += found[0].length;
+        const name = found[1] ?? found[2];
+        const next = WAY_NAMES[name] ?? name;
+        const isLast = at === source.length || separator.test(source[at]);
+        if (zone !== "" && isLast) {
+          finish(next); // Written behind the zone, and only about this one.
+        } else {
+          finish(way);
+          way = next;
+        }
+      } else if (number !== null) {
+        at += number[0].length;
+        way = "";
+      } else {
+        const char = source[at];
+        at += 1;
+        if (depth === 0 && separator.test(char)) {
+          finish(way);
+          continue;
+        }
+        if (char === "(") depth += 1;
+        if (char === ")") depth -= 1;
+        zone += char;
+      }
+    }
+    finish(way);
+    return zones;
+  }
+
+  /** Text about the buffer zones of a route, with a line for each on phones. */
+  function createZones(text) {
+    const zones = splitZones(text);
+    if (zones.length < 2) return document.createTextNode(text);
+    const whole = document.createElement("span");
+    whole.className = "whole";
+    whole.textContent = text;
+    const lines = document.createElement("span");
+    lines.className = "zones"; // style.css shows one of the two.
+    for (const zone of zones) {
+      const line = document.createElement("span");
+      line.textContent = zone;
+      lines.append(line);
+    }
+    const content = document.createDocumentFragment();
+    content.append(whole, lines);
+    return content;
+  }
+
   /**
    * What the search offers: routes, then stops, both in alphabetical order.
    *
@@ -192,6 +278,7 @@
     createRoute,
     createRouteList,
     describeArrival,
+    createZones,
     createOptions,
     createPlaceOptions,
     renderOption,

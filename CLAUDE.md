@@ -29,7 +29,7 @@ python scripts/build_fonts.py
 
 Never edit `data/*.js`, `fonts/phone.css` or `fonts/*.woff2` by hand. To correct bad source data, extend the correction tables in the scripts, which are keyed by route, variant or stop name, and rebuild:
 
-- `corrections.py`: stops, variants, and everything about the line diagrams, such as `WRONG_STOPS`, `OWN_ROUTES`, `LOOPS`, `CIRCLES`, `SPLITS`; a comment above each table explains it
+- `corrections.py`: stops, variants, and everything about the line diagrams, such as `WRONG_STOPS`, `OWN_ROUTES`, `BYPASSES`, `LOOPS`, `CIRCLES`, `SPLITS`; a comment above each table explains it
 - `marks.py`: `REWRITTEN`, `RENAMED`, `EXPRESSWAYS`
 - `route_info.py`: `MISSING_FARES`, `SAME_FARES`
 

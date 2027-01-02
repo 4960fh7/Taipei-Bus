@@ -7,6 +7,7 @@
     routeClass,
     createRoute,
     createRouteList,
+    createZones,
     createOptions,
     createPlaceOptions,
     renderOption,
@@ -965,7 +966,7 @@
     const list = document.createElement("dl");
     for (const [title, ...content] of [
       ["收費方式", fare],
-      ["分段緩衝", buffer],
+      ["分段緩衝", createZones(buffer)],
       ["頭末班車", createSchedule(ends), ...toRemarks(endRemarks)],
       ["發車間隔", headways, ...toRemarks(headwayRemarks)],
     ]) {
@@ -996,12 +997,19 @@
           ways.some((way, i) => way !== null && directions & DIRECTION_BITS[i]),
         );
       const isSingle = shown.length < 2;
+      // Some variants have no timetable, as the source does not tell their
+      // departures from those of the others.
+      const timed = shown.filter(({ index }) => info?.[4][index]);
+      const timetables = timed.map(({ index }) =>
+        JSON.stringify(info[4][index]),
+      );
+      const isCommon = new Set(timetables).size < 2;
       routeBody.replaceChildren();
       if (info !== null) {
-        const only = shown[0]?.index ?? 0;
+        const only = timed[0]?.index ?? 0;
         const isReady = !variedRoutes.has(route) || known !== undefined;
         const headways =
-          isSingle && isReady ? createSchedule(info[4][only]) : "各支線如下";
+          isCommon && isReady ? createSchedule(info[4][only]) : "各支線如下";
         routeBody.append(createInfo(info, headways));
       }
       if (!isSingle) {
@@ -1014,7 +1022,9 @@
           button.textContent = label;
           const item = document.createElement("li");
           item.append(button);
-          if (info !== null) item.append(createSchedule(info[4][index]));
+          if (!isCommon && info[4][index] !== null) {
+            item.append(createSchedule(info[4][index]));
+          }
           element.append(item);
         }
         routeBody.append(element);
@@ -1066,7 +1076,9 @@
               Number(route),
               list.map(([label, ids, ...ways]) => ({
                 label,
-                ids: new Set(ids),
+                // Negative IDs are not in the source, which has the same buses
+                // as another variant there (see BYPASSES in corrections.py).
+                ids: new Set(ids.map(Math.abs)),
                 ways: ways.map(toWay),
               })),
             ]),

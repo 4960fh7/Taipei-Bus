@@ -18,6 +18,9 @@ from collections.abc import Hashable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 
 MAIN_LABEL = "主線"
+# Buses that do not pass the Tri-Service General Hospital in Neihu. All others
+# are taken to do so and never get a label for it.
+NO_HOSPITAL = "不經三總"
 MAX_LISTED = 3  # Longer lists of labels are replaced by a single exception.
 # Variants with fewer stops in a direction only have the end of a trip there.
 MIN_STOPS = 3
@@ -130,6 +133,9 @@ def describe_service(served: Set[str], others: Set[str]) -> str:
     ``served`` holds the labels of the variants that stop there and
     ``others`` those of the variants that do not.
     """
+    # Only what the buses that leave out the hospital have on their own counts.
+    served = served - {NO_HOSPITAL} or served
+    others = others - {NO_HOSPITAL}
     if not served or not others:
         return ""
 
@@ -176,7 +182,8 @@ def list_variants(
     """
     variants: list[Variant] = []
     directions = set()
-    for number in sorted(names):
+    # Those that are not in the source have negative IDs and come last.
+    for number in sorted(names, key=lambda n: (n < 0, n)):
         served = {
             direction: ids
             for direction, ids in stops[number].items()

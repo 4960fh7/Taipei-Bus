@@ -3,7 +3,8 @@
  *
  * The data comes from scripts/route_info.py: for every route [fare, buffer
  * zone, first and last buses, remarks on them, timetables, remarks on them],
- * with one timetable for every variant. The rows of a timetable are
+ * with one timetable for every variant, or null if the source does not tell its
+ * departures from those of the others. The rows of a timetable are
  * [directions, days, first to last departure, further lines].
  *
  * Fare and buffer zone have a line each, with the names of the routes if they
@@ -15,7 +16,7 @@
   "use strict";
 
   const { routes, termini } = window.BUS_DATA;
-  const { createRoute } = window.busPage;
+  const { createRoute, createZones } = window.busPage;
 
   const OUTBOUND = 1; // Bits for the directions of a row.
   const BOTH_DIRECTIONS = 3;
@@ -77,7 +78,8 @@
    * @param {Array} services See diagram.js: [route, label, variant, ...].
    * @param {Array} info Information about the route, see above.
    * @returns {object} The cells by title, and with isVaried, those of its
-   *   variants as [services, cells].
+   *   variants as [services, cells]. Services without a timetable of their own
+   *   are in unknown.
    */
   function describeRoute(route, own, services, info) {
     const [fare, buffer, total, endRemarks, timetables, remarks] = info;
@@ -88,8 +90,11 @@
       );
     // The source only has the first and last buses of whole routes. Those of
     // the variants come from their timetables.
-    const variants = groupServices(own, (i) => {
-      const rows = timetables[services[i][2] ?? 0] ?? [];
+    const timetableOf = (i) => timetables[services[i][2] ?? 0];
+    const unknown = own.filter((i) => timetableOf(i) === null);
+    const known = own.filter((i) => !unknown.includes(i));
+    const variants = groupServices(known, (i) => {
+      const rows = timetableOf(i) ?? [];
       return {
         [ENDS]: { rows: spansOf(rows) },
         [HEADWAYS]: { rows: headwaysOf(rows) },
@@ -99,7 +104,7 @@
     return {
       cells: {
         [FARE]: { text: fare },
-        [BUFFER]: { text: buffer },
+        [BUFFER]: { zones: buffer },
         [ENDS]: { rows: spansOf(total), remarks: endRemarks },
         [HEADWAYS]: isVaried
           ? { text: "各支線如下", remarks }
@@ -107,12 +112,16 @@
       },
       isVaried,
       variants,
+      unknown,
     };
   }
 
-  function createContent({ text, rows, remarks = [] }) {
+  function createContent({ text, zones, rows, remarks = [] }) {
     const content = document.createDocumentFragment();
     if (text !== undefined) content.append(createElement("p", "", text));
+    if (zones !== undefined) {
+      content.append(createElement("p", "", createZones(zones)));
+    }
     if (rows?.length === 0) content.append(createElement("p", "", UNKNOWN));
     for (const { days, way, lines } of rows ?? []) {
       const title = createElement("span", "days", days);
@@ -208,7 +217,7 @@
       body.append(row);
       return row;
     };
-    for (const [some, { cells, isVaried, variants }] of groups) {
+    for (const [some, { cells, isVaried, variants, unknown }] of groups) {
       // The name of the only route is clear.
       const labels = byRoute.size > 1
         ? nameRoutes(some)
@@ -221,7 +230,8 @@
         );
         const row = addRow(names, content);
         row.className = "variant";
-        parts.push({ part: row, services: new Set(own) });
+        // Any of these buses may be one without a timetable of its own.
+        parts.push({ part: row, services: new Set([...own, ...unknown]) });
       }
     }
     const head = createElement("tr", "");

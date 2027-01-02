@@ -458,6 +458,27 @@ h1 {
   color: #7a4a00;
 }
 
+/* Fare zones: on phones, every one has its own line. See phone-fonts. */
+.zones {
+  display: none;
+}
+
+.zones > span {
+  display: block;
+  padding-left: 1em;
+  text-indent: -1em; /* Shows where the next one starts. */
+}
+
+@media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
+  .whole {
+    display: none;
+  }
+
+  .zones {
+    display: block;
+  }
+}
+
 /* Different ways that the buses of the selected route take. */
 .variants {
   margin: 0;
