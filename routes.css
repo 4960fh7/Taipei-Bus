@@ -111,6 +111,52 @@
   color: inherit;
 }
 
+.diagram .top {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+/* Buttons that unfold the information about one or all diagrams. */
+.details-button,
+#all-details {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: url("icons/info.svg") center / 20px no-repeat;
+  cursor: pointer;
+}
+
+.details-button:hover {
+  background-color: #e4eaf6;
+}
+
+.details-button[aria-expanded="true"] {
+  background-color: var(--brand);
+  background-image: url("icons/info-light.svg");
+}
+
+#all-details {
+  background-image: url("icons/info-light.svg");
+}
+
+#all-details:hover {
+  background-color: rgb(255 255 255 / 16%);
+}
+
+#all-details[aria-expanded="true"] {
+  background-color: #fff;
+  background-image: url("icons/info.svg");
+}
+
+.details-button:focus-visible,
+#all-details:focus-visible {
+  outline: 3px solid #ffb84d;
+}
+
 .diagram h2 {
   display: flex;
   flex-wrap: wrap;
@@ -187,6 +233,162 @@
   border-color: var(--brand);
   background: var(--brand);
   color: #fff;
+}
+
+/* Fares, first and last buses and headways, see details.js. */
+.details {
+  max-width: 1400px;
+  margin: 12px 18px 14px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #f4f6fa;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.details[hidden] {
+  display: none;
+}
+
+.details p,
+.details dl,
+.details dd {
+  margin: 0;
+}
+
+/* Fare and buffer zone: a line each, with the title on the left. */
+.details dl {
+  display: grid;
+  gap: 4px;
+}
+
+.details dl > div {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr);
+}
+
+.details dd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 20px;
+}
+
+/* A route or several, and what applies to them. */
+.details dd > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+
+.details dd :is(.route, .label) {
+  margin-bottom: 0;
+}
+
+.details .narrow {
+  display: none;
+}
+
+.details dt,
+.details thead th {
+  color: #5b667d;
+  font-weight: 700;
+  text-align: left;
+  white-space: nowrap;
+}
+
+/* The buses, with a row for every route or variant. */
+.details table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.details dl + table {
+  margin-top: 10px;
+}
+
+.details :is(th, td) {
+  padding: 5px 20px 5px 0;
+  vertical-align: top;
+}
+
+.details thead :is(th, td) {
+  padding-top: 0;
+}
+
+/* Gets the space that the others do not need. */
+.details :is(th, td):last-child {
+  width: 62%;
+  padding-right: 0;
+}
+
+.details tbody tr {
+  border-top: 1px solid #d7deea;
+}
+
+.details tbody .variant th {
+  padding-left: 14px;
+}
+
+.details tbody th {
+  max-width: 260px;
+  font-weight: 400;
+  text-align: left;
+}
+
+.details :is(.route, .label) {
+  display: inline-block;
+  margin: 0 4px 3px 0;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 18px;
+}
+
+.details .label {
+  border-color: #b7c0d2;
+  background: #fff;
+}
+
+.details .label.total {
+  border-color: transparent;
+  background: #dde4f1;
+}
+
+.details .row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.details .days {
+  color: #4b566d;
+  font-weight: 700;
+}
+
+.details .way {
+  margin-left: 6px;
+  font-weight: 400;
+}
+
+.details .lines {
+  flex: 1 1 0;
+  min-width: min(110px, 100%);
+}
+
+.details .lines span {
+  display: block;
+}
+
+.details .remark {
+  color: #7a4a00;
+  font-size: 12px;
+}
+
+.details .faded {
+  opacity: 0.25;
 }
 
 .scroller {
@@ -373,7 +575,82 @@
     padding: 12px 12px 0;
   }
 
+  /* The button is at the edge of the screen. */
+  .diagram .top {
+    justify-content: space-between;
+  }
+
+  .details {
+    margin: 10px 8px 12px;
+    padding: 10px 12px;
+  }
+
   #filter {
     padding: 8px 12px;
+  }
+}
+
+/* One below the other instead of a table, with the titles on the left. */
+@media (max-width: 1000px) {
+  .details :is(table, tbody, tr, th, td) {
+    display: block;
+  }
+
+  .details dl {
+    gap: 6px;
+  }
+
+  .details dl > .wide {
+    display: none;
+  }
+
+  .details thead {
+    display: none;
+  }
+
+  .details tbody tr {
+    padding: 7px 0 5px;
+  }
+
+  /* Without any names, or anything above. */
+  .details tbody tr:not(:has(th)),
+  .details dl:not(:has(> :not(.wide))) + table tr:first-child {
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .details dl:not(:has(> :not(.wide))) + table {
+    margin-top: 0;
+  }
+
+  .details tbody :is(th, td),
+  .details tbody :is(th, td):last-child {
+    width: auto;
+    max-width: none;
+    padding: 0 0 2px;
+  }
+
+  .details td[data-title] {
+    display: grid;
+    grid-template-columns: 62px minmax(0, 1fr);
+  }
+
+  .details td[data-title]::before {
+    grid-row: span 20; /* Next to all lines of the cell. */
+    color: #5b667d;
+    font-weight: 700;
+    content: attr(data-title);
+  }
+
+  .details td > * {
+    grid-column: 2;
+  }
+}
+
+@media (max-width: 480px) {
+  #all-details {
+    width: 28px;
+    height: 28px;
+    background-size: 18px;
   }
 }

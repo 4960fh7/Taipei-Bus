@@ -70,7 +70,20 @@
           heading.append(badges[i], ends);
         });
       }
-      header.append(heading);
+      this.detailsButton = document.createElement("button");
+      this.detailsButton.type = "button";
+      this.detailsButton.className = "details-button";
+      this.detailsButton.addEventListener("click", async () => {
+        const info = await loadInfo();
+        const isUnfolded = this.detailsButton.ariaExpanded === "true";
+        if (info !== null) this.setDetails(!isUnfolded, info);
+      });
+      const top = document.createElement("div");
+      top.className = "top";
+      top.append(heading, this.detailsButton);
+      header.append(top);
+      this.details = null; // Created when it is unfolded.
+      this.labelButton(false);
       this.buttons = [];
       if (services.length > 1) {
         // The names of the routes are enough, unless there are variants.
@@ -141,7 +154,33 @@
       this.buttons.forEach((button, i) => {
         button.ariaPressed = String(i === this.selected);
       });
+      this.details?.select(this.selected);
       if (this.isDrawn) this.draw();
+    }
+
+    /**
+     * Unfold or fold the information about the routes.
+     *
+     * @param {Array[]} info See details.js.
+     */
+    setDetails(isUnfolded, info) {
+      if (isUnfolded && this.details === null) {
+        const services = this.entry[4];
+        this.details = window.createDetails(services, info, (service) =>
+          describeService(service, services),
+        );
+        this.details.select(this.selected);
+        this.scroller.before(this.details.element);
+      }
+      if (this.details !== null) this.details.element.hidden = !isUnfolded;
+      this.labelButton(isUnfolded);
+    }
+
+    labelButton(isUnfolded) {
+      const text = `${isUnfolded ? "收合" : "展開"}路線資訊`;
+      this.detailsButton.ariaExpanded = String(isUnfolded);
+      this.detailsButton.ariaLabel = `${this.entry[0]} ${text}`;
+      this.detailsButton.title = text;
     }
 
     /** Source IDs of a stop in one direction, for the shown services. */
@@ -228,6 +267,21 @@
       );
   }
 
+  let loadingInfo = null; // Promise.
+
+  /** Load the information about all routes; null if that fails. */
+  function loadInfo() {
+    loadingInfo ??= window.loadBusData("info.js", "BUS_INFO", version).then(
+      (loaded) => loaded.routes,
+      (error) => {
+        console.warn(error);
+        loadingInfo = null; // Try again next time.
+        return null;
+      },
+    );
+    return loadingInfo;
+  }
+
   function showLive() {
     liveButton.ariaPressed = String(live.isOn);
     liveButton.dataset.state = live.state;
@@ -242,16 +296,37 @@
 
   const sections = diagrams.map((entry, index) => new Section(entry, index));
 
-  /** Lay out all diagrams, but keep what is at the top of the window. */
-  function resizeAll() {
+  /** Change the sections, but keep what is at the top of the window. */
+  function keepPlace(change) {
     const top = page.scrollTop;
     const first = sections.find(
       ({ element }) =>
         !element.hidden && element.offsetTop + element.offsetHeight > top,
     );
     const offset = first ? first.element.offsetTop - top : 0;
-    for (const section of sections) section.resize();
+    change();
     if (first) page.scrollTop = first.element.offsetTop - offset;
+  }
+
+  function resizeAll() {
+    keepPlace(() => {
+      for (const section of sections) section.resize();
+    });
+  }
+
+  const allButton = document.getElementById("all-details");
+
+  /** Unfold or fold the information in all sections. */
+  async function toggleAllDetails() {
+    const info = await loadInfo();
+    if (info === null) return;
+    const isUnfolded = allButton.ariaExpanded !== "true";
+    allButton.ariaExpanded = String(isUnfolded);
+    allButton.title = `${isUnfolded ? "收合" : "展開"}所有路線資訊`;
+    allButton.ariaLabel = allButton.title;
+    keepPlace(() => {
+      for (const section of sections) section.setDetails(isUnfolded, info);
+    });
   }
 
   const observer = new IntersectionObserver(
@@ -335,6 +410,7 @@
   });
 
   liveButton.addEventListener("click", live.toggle);
+  allButton.addEventListener("click", toggleAllDetails);
   if (live.wasOn()) live.toggle(); // Coming from the map, or reloaded.
 
   phone.addEventListener("change", () => {

@@ -45,6 +45,7 @@ TEXT_FILES = (
     "data/diagrams.js",
     "app.js",
     "common.js",
+    "details.js",
     "routes.js",
     "index.html",
     "routes.html",
