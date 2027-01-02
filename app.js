@@ -8,6 +8,7 @@
     createRoute,
     createRouteList,
     createOptions,
+    createPlaceOptions,
     renderOption,
   } = window.busPage;
   const shapes = window.BUS_SHAPES;
@@ -84,12 +85,27 @@
   const EDGE = 8; // Minimum gap between a box and the window edge.
   const CORNER_GAP = 14; // Between the route box and the edges of the map.
   const DRAG_THRESHOLD = 4;
+  const HIDDEN_KEY = "hidden-layers"; // In the storage of the browser.
   const MAX_ARRIVALS = 6; // Buses in the box of a stop without scrolling.
   const ROUTE_PADDING = 40; // Between a selected route and the map edges.
   // The map stays if nothing on it would move by more pixels than this. Less
   // than the padding, so that the whole route is visible anyway.
   const MIN_SHIFT = 30;
   const MIN_FLIGHT = 600; // Shortest movement of the map, in milliseconds.
+  // Routes whose buses go on right away at the end of the outbound trip. Found
+  // by following single buses in the live data on 2027-01-01; they took at most
+  // five minutes to the next stop, others stay there for a break.
+  const THROUGH_ROUTES = [
+    "41", "221", "253", "254", "670", "671", "672", "棕15",
+  ];
+  const WALK_COLOR = "#4b566d"; // Of the walks in a connection.
+  const REST_OPACITY = 0.5; // Of a route after its terminus, see findRest.
+  const SAME_PLACE = 400; // Metres between stops of one name, for the planner.
+  const JOINED_ENDS = 700; // Metres between the ends of both directions there.
+  const MIN_REST = 2; // A single stop is just a turn around some blocks.
+  const OTHER_ROAD = 150; // Metres from a stop to the way there.
+  const METRES_PER_LON = 100_900; // Around latitude 25 N.
+  const METRES_PER_LAT = 110_800;
   const ANCHOR_GAP = 14; // Gap between a box and its cursor or stop.
   const LABEL_FONT = "Noto Sans Regular"; // Font of the base map.
   const FONT_TIMEOUT = 5000; // Longest wait for the fonts, in milliseconds.
@@ -127,6 +143,10 @@
   const tooltip = document.getElementById("tooltip"); // Follows the cursor.
   const pinnedBox = document.getElementById("pinned"); // Stays on a click.
   const routeBox = document.getElementById("selected-route");
+  const planBox = document.getElementById("planner");
+  const planButton = document.getElementById("plan-button");
+  const layerMenu = document.getElementById("layers");
+  const spotBox = document.getElementById("spot"); // At no stop in particular.
 
   const bounds = stops.reduce(
     (box, { position }) => box.extend(position),
@@ -169,12 +189,17 @@
     mapElement.classList.add("ready");
   }
 
-  function toPoint(index) {
+  /** Position of a stop, or of any other place, given as { position }. */
+  function positionOf(place) {
+    return typeof place === "number" ? stops[place].position : place.position;
+  }
+
+  function toPoint(place) {
     return {
       type: "Feature",
-      id: index,
+      id: typeof place === "number" ? place : undefined,
       properties: {},
-      geometry: { type: "Point", coordinates: stops[index].position },
+      geometry: { type: "Point", coordinates: positionOf(place) },
     };
   }
 
@@ -279,9 +304,32 @@
       "active",
       "marked-stops",
       "preview-route",
+      "circles",
     ]) {
       map.addSource(id, { type: "geojson", data: toCollection([]) });
     }
+    map.addLayer(
+      {
+        id: "circles",
+        type: "fill",
+        source: "circles",
+        paint: { "fill-color": MARK_COLOR, "fill-opacity": 0.08 },
+      },
+      firstLabel,
+    );
+    map.addLayer(
+      {
+        id: "circle-edges",
+        type: "line",
+        source: "circles",
+        paint: {
+          "line-color": MARK_COLOR,
+          "line-width": 1.5,
+          "line-dasharray": [3, 2],
+        },
+      },
+      firstLabel,
+    );
     // Lines pass under the dots, except in the overview, where the dense dots
     // would hide them.
     addLines("shapes-near", { minzoom: LINES_BELOW_DOTS }, firstLabel);
@@ -328,6 +376,8 @@
       source: "marked-stops",
       paint: dotPaint(MARK_COLOR, 2.5),
     });
+    updateStopLayer();
+    updateCircles();
     drawSelection(); // Something may have been selected while loading.
   });
 
@@ -430,6 +480,7 @@
         id,
         paint: {
           "line-color": ["get", "color"],
+          "line-opacity": ["get", "opacity"],
           "line-offset": offset,
           "line-width": byZoom([10, 2.2], [14, 3.8], [18, 5.5]),
         },
@@ -438,15 +489,33 @@
     );
   }
 
+  // What the user has switched off: "stops", "names". The stops and names of a
+  // selected route or connection do not count as "stops".
+  const hiddenLayers = new Set(readHiddenLayers());
+
+  function readHiddenLayers() {
+    try {
+      return localStorage.getItem(HIDDEN_KEY)?.split(",").filter(Boolean) ?? [];
+    } catch {
+      return []; // The browser may not allow any storage.
+    }
+  }
+
+  function updateStopLayer() {
+    if (!map.getLayer("stops")) return;
+    const visibility = hiddenLayers.has("stops") ? "none" : "visible";
+    map.setLayoutProperty("stops", "visibility", visibility);
+  }
+
   /** Return the index of the stop nearest to a map pixel, or null. */
   function findStop({ x, y }) {
-    if (!map.getLayer("stops")) return null;
+    if (!map.getLayer("route-stops")) return null;
     const hits = map.queryRenderedFeatures(
       [
         [x - HIT_RADIUS, y - HIT_RADIUS],
         [x + HIT_RADIUS, y + HIT_RADIUS],
       ],
-      { layers: ["stops"] },
+      { layers: ["stops", "route-stops"] },
     );
     let nearest = null;
     let shortest = Infinity;
@@ -582,7 +651,7 @@
     area.append(...others);
     updateArrivals();
     const foldButton = createFoldButton("路線清單", true);
-    pinnedBox.replaceChildren(foldButton, first, area);
+    pinnedBox.replaceChildren(foldButton, first, area, createPlanButtons());
     pinnedBox.hidden = false;
     pinnedBox.classList.remove("wide", "folded");
     const rows = area.querySelectorAll("li");
@@ -591,6 +660,20 @@
       area.style.maxHeight = `${offsetTop + offsetHeight}px`;
       area.classList.add("scrolls");
     }
+  }
+
+  /** Buttons that make the pinned stop an end of a connection. */
+  function createPlanButtons() {
+    const area = document.createElement("div");
+    area.className = "plan-buttons";
+    for (const [end, text] of [["from", "從這裡出發"], ["to", "到這裡"]]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.end = end;
+      button.textContent = text;
+      area.append(button);
+    }
+    return area;
   }
 
   /** Button that folds and unfolds a part of a box. */
@@ -623,6 +706,7 @@
     });
     if (box === pinnedBox) {
       content.unshift(createFoldButton("路線清單", true));
+      content.push(createPlanButtons());
     }
     box.replaceChildren(...content);
     box.hidden = false;
@@ -654,6 +738,7 @@
   // from the box of that stop.
   let selectedRoute = null;
   let suggested = null; // Stop pointed at in the suggestions.
+  let spot = null; // Place that is not a stop, as { position, name }.
 
   // Boxes moved by the user -> their position in the window.
   const draggedTo = new Map();
@@ -684,7 +769,10 @@
       if (index === null) ring.remove();
       else ring.setLngLat(stops[index].position).addTo(map);
     }
-    const marked = marks.map(([, index]) => index).filter((i) => i !== null);
+    const places = marks.map(([, index]) => index);
+    const marked = [...places, planned.from, planned.to, spot].filter(
+      (place) => place !== null,
+    );
     map
       .getSource("marked-stops")
       ?.setData(toCollection(marked.map(toPoint)));
@@ -719,14 +807,14 @@
     );
   }
 
-  /** Put the route box in the first corner that the pinned box leaves free. */
-  function placeRouteBox() {
-    if (routeBox.hidden) return;
-    if (draggedTo.has(routeBox)) {
-      placeDragged(routeBox);
+  /** Put a box in the first corner that the other boxes leave free. */
+  function placeInCorner(box, others) {
+    if (box.hidden) return;
+    if (draggedTo.has(box)) {
+      placeDragged(box);
       return;
     }
-    const { offsetWidth: width, offsetHeight: height } = routeBox;
+    const { offsetWidth: width, offsetHeight: height } = box;
     const right = window.innerWidth - CORNER_GAP - width;
     const top = mapElement.offsetTop + CORNER_GAP;
     const bottom = window.innerHeight - CORNER_GAP - height;
@@ -735,11 +823,25 @@
       [right, top],
       [CORNER_GAP, bottom],
     ];
-    const other = pinnedBox.getBoundingClientRect(); // Empty while hidden.
+    const areas = others
+      .filter(({ hidden }) => !hidden)
+      .map((other) => other.getBoundingClientRect());
     const isFree = ([x, y]) =>
-      x + width < other.left || x > other.right ||
-      y + height < other.top || y > other.bottom;
-    moveBox(routeBox, ...(corners.find(isFree) ?? corners[0]));
+      areas.every(
+        (area) =>
+          x + width < area.left || x > area.right ||
+          y + height < area.top || y > area.bottom,
+      );
+    moveBox(box, ...(corners.find(isFree) ?? corners[0]));
+  }
+
+  function placeRouteBox() {
+    placeInCorner(routeBox, [pinnedBox, planBox]);
+  }
+
+  /** It stays in its corner, or the results would jump around. */
+  function placePlanBox() {
+    placeInCorner(planBox, []);
   }
 
   // Arrival times of the selected route in live mode: what (nearly) all stops
@@ -1066,8 +1168,8 @@
     return line;
   }
 
-  /** Shape of a selection (see selectedRoute). */
-  function toShape({ route, directions = BOTH_DIRECTIONS, variant = null }) {
+  /** Lines of a selection (see selectedRoute). */
+  function linesOf({ route, directions = BOTH_DIRECTIONS, variant = null }) {
     const lines = DIRECTION_BITS.flatMap((bit, direction) => {
       if (!(directions & bit)) return [];
       if (variant === null) return shapes[route][direction];
@@ -1076,28 +1178,470 @@
       // In some directions, all variants go the same way.
       return way.lines || shapes[route][direction];
     });
+    return lines.map(decodeLine);
+  }
+
+  function toFeature(route, coordinates, opacity) {
     return {
       type: "Feature",
-      properties: { color: LINE_COLORS[routeClass(route)] },
-      geometry: {
-        type: "MultiLineString",
-        coordinates: lines.map(decodeLine),
-      },
+      properties: { color: LINE_COLORS[routeClass(route)], opacity },
+      geometry: { type: "MultiLineString", coordinates },
     };
   }
 
+  /** Shape of a selection (see selectedRoute). */
+  function toShape(selection) {
+    return toFeature(selection.route, linesOf(selection), 1);
+  }
+
+  /** Distance in metres, accurate enough within the region. */
+  function distanceBetween(a, b) {
+    return Math.hypot(
+      (a[0] - b[0]) * METRES_PER_LON,
+      (a[1] - b[1]) * METRES_PER_LAT,
+    );
+  }
+
+  /** Nearest place on a line: { index of the segment, point, distance }. */
+  function findOnLine(line, [lon, lat]) {
+    let nearest = { index: 0, point: line[0], distance: Infinity };
+    for (let index = 0; index < line.length - 1; index += 1) {
+      const [a, b] = [line[index], line[index + 1]];
+      const dx = (b[0] - a[0]) * METRES_PER_LON;
+      const dy = (b[1] - a[1]) * METRES_PER_LAT;
+      const along =
+        (lon - a[0]) * METRES_PER_LON * dx + (lat - a[1]) * METRES_PER_LAT * dy;
+      const part = Math.max(0, Math.min(1, along / (dx * dx + dy * dy || 1)));
+      const point = [
+        a[0] + (b[0] - a[0]) * part,
+        a[1] + (b[1] - a[1]) * part,
+      ];
+      const distance = distanceBetween(point, [lon, lat]);
+      if (distance < nearest.distance) {
+        nearest = { index, part, point, distance };
+      }
+    }
+    return nearest;
+  }
+
+  /** Stops of a selection with their names, in the order along its line. */
+  function stopsAlong(line, selection) {
+    return stopsOf(selection)
+      .map((stop) => ({
+        stop,
+        names: stops[stop].stations
+          .filter(({ served }) =>
+            served.some(
+              ({ route, directions }) =>
+                route === selection.route && directions & selection.directions,
+            ),
+          )
+          .map(({ name }) => name),
+        place: findOnLine(line, stops[stop].position),
+      }))
+      .sort(
+        ({ place: a }, { place: b }) => a.index - b.index || a.part - b.part,
+      );
+  }
+
+  const NO_REST = { lines: [], stops: [] };
+  const rests = new Map(); // Results of findRest.
+
+  /**
+   * Where the buses go on after the terminus, if a single direction is
+   * selected and they return another way, as on routes 254 and 672. It ends at
+   * the first stop that the selected direction also has.
+   *
+   * The stops have no order in the data, so it is taken from the line. With n
+   * points on the line and k stops, this takes O(n k + k log k) time.
+   */
+  function findRest({ route, directions = BOTH_DIRECTIONS, variant = null }) {
+    if (directions === BOTH_DIRECTIONS) return NO_REST;
+    const key = `${route},${directions},${variant}`;
+    if (!rests.has(key)) {
+      rests.set(
+        key,
+        computeRest(
+          { route, directions, variant },
+          { route, directions: BOTH_DIRECTIONS - directions, variant },
+        ),
+      );
+    }
+    return rests.get(key);
+  }
+
+  function computeRest(own, other) {
+    const ownLines = linesOf(own);
+    const otherLines = linesOf(other);
+    // The parts of a divided shape have no order.
+    if (ownLines.length !== 1 || otherLines.length !== 1) return NO_REST;
+    const [[ownLine], [line]] = [ownLines, otherLines];
+    if (distanceBetween(ownLine.at(-1), line[0]) > JOINED_ENDS) return NO_REST;
+    const ownStops = stopsAlong(ownLine, own);
+    if (ownStops.length === 0) return NO_REST;
+    const terminus = new Set(ownStops.at(-1).names);
+    const known = new Set(ownStops.flatMap(({ names }) => names));
+    const following = stopsAlong(line, other);
+    const isRepeated = ({ names }, i) =>
+      names.some((name) => known.has(name) && !(i === 0 && terminus.has(name)));
+    const end = following.findIndex(isRepeated);
+    const passed = end === -1 ? following : following.slice(0, end);
+    // Stops across the road may have other names, but the buses just return the
+    // way they came.
+    const isElsewhere = ({ stop }) =>
+      findOnLine(ownLine, stops[stop].position).distance > OTHER_ROAD;
+    if (passed.length < MIN_REST || !passed.some(isElsewhere)) return NO_REST;
+    if (end === -1) return { lines: [line], stops: passed.map((s) => s.stop) };
+    const { index, point } = following[end].place;
+    return {
+      lines: [[...line.slice(0, index + 1), point]],
+      stops: passed.map(({ stop }) => stop),
+    };
+  }
+
+  /** Stops to show for a selection, including those after the terminus. */
+  function shownStops(selection) {
+    return [...new Set([...stopsOf(selection), ...findRest(selection).stops])];
+  }
+
+  /** What to draw for a selection; the way after the terminus is paler. */
+  function toShapes(selection) {
+    const { lines } = findRest(selection);
+    const own = toShape(selection);
+    if (lines.length === 0) return [own];
+    return [toFeature(selection.route, lines, REST_OPACITY), own];
+  }
+
+  // Connection between two stops, see planner.js. It is drawn while neither a
+  // stop nor a route is selected.
+  const planned = {
+    isOpen: false,
+    from: null,
+    to: null,
+    status: "",
+    journeys: [],
+    selected: 0,
+    time: 0,
+    mode: "fastest", // Or "direct": all routes between two circles.
+    radius: 500, // Of these circles, in metres.
+  };
+  let network = null;
+  let loadingNetwork = null; // Promise.
+  let places = null; // Stop ID in the source -> stop and direction.
+
+  function shownJourney() {
+    if (selectedRoute !== null || pinned !== null) return null;
+    return planned.journeys[planned.selected] ?? null;
+  }
+
+  function endsOfLegs({ legs }) {
+    return legs.flatMap(({ stops }) => [stops[0], stops.at(-1)]);
+  }
+
+  /**
+   * Part of the shape of a route between two stops in one direction. At the
+   * terminus, it reaches to the end of the shape if the bus goes on there.
+   */
+  function cutShape(route, ids, way, { goesOn = false, hasCome = false } = {}) {
+    const positions = way.map((stop) => stops[stop].position);
+    for (const text of shapes[route][places.get(ids[0]).direction]) {
+      const line = decodeLine(text);
+      const start = hasCome
+        ? { index: 0, part: 0, point: line[0] }
+        : findOnLine(line, positions[0]);
+      const end = goesOn
+        ? { index: line.length - 2, part: 1, point: line.at(-1) }
+        : findOnLine(line, positions.at(-1));
+      if (start.index > end.index) continue;
+      if (start.index === end.index && start.part > end.part) continue;
+      const part = [
+        start.point,
+        ...line.slice(start.index + 1, end.index + 1),
+        end.point,
+      ];
+      const isNear = (position) =>
+        findOnLine(part, position).distance < OTHER_ROAD;
+      if (positions.every(isNear)) return part;
+    }
+    return positions; // Straight lines between the stops.
+  }
+
+  function toLegShape(leg) {
+    if (leg.type === "bus") {
+      const { route, ids, terminus } = leg;
+      if (terminus === null) {
+        return toFeature(route, [cutShape(route, ids, leg.stops)], 1);
+      }
+      const back = terminus + 1; // First stop on the way back.
+      const parts = [
+        cutShape(route, ids.slice(0, back), leg.stops.slice(0, back), {
+          goesOn: true,
+        }),
+        cutShape(route, ids.slice(back), leg.stops.slice(back), {
+          hasCome: true,
+        }),
+      ];
+      return toFeature(route, [parts.flat()], 1);
+    }
+    const line = leg.stops.map(positionOf);
+    return {
+      type: "Feature",
+      properties: { color: WALK_COLOR, opacity: 1 },
+      geometry: { type: "MultiLineString", coordinates: [line] },
+    };
+  }
+
+  /** Show how far the user wants to walk for a direct bus. */
+  function updateCircles() {
+    const { from, to, mode, radius } = planned;
+    const centres = mode === "direct" ? [from, to] : [];
+    const features = centres
+      .filter((stop) => stop !== null)
+      .map((stop) => {
+        const [lon, lat] = positionOf(stop);
+        const ring = Array.from({ length: 65 }, (_, i) => {
+          const angle = (i / 32) * Math.PI;
+          return [
+            lon + (radius * Math.cos(angle)) / METRES_PER_LON,
+            lat + (radius * Math.sin(angle)) / METRES_PER_LAT,
+          ];
+        });
+        return {
+          type: "Feature",
+          geometry: { type: "Polygon", coordinates: [ring] },
+        };
+      });
+    map.getSource("circles")?.setData(toCollection(features));
+  }
+
+  /** Name of a stop, or of the stop next to another place. */
+  function namePlace(place) {
+    if (typeof place !== "number") return place.name;
+    return stops[place].stations.map(({ name }) => name).join("／");
+  }
+
+  let radiusFrame = 0;
+  const { render: renderPlan, fields: planFields } = window.createPlanBox({
+    box: planBox,
+    // A bus may come, but too early to walk there or not as far as needed.
+    describeStatus: (code) =>
+      code >= 0 && code !== null ? "暫無可搭班次" : describeArrival(code).text,
+    nameOf: namePlace,
+    walkingTime: window.busPlanner.walkingTime,
+    onClear(end) {
+      Object.assign(planned, { [end]: null, journeys: [], status: "" });
+      showPlan();
+      updateMarks();
+    },
+    onRadius(metres) {
+      planned.radius = metres;
+      updateCircles();
+      cancelAnimationFrame(radiusFrame);
+      radiusFrame = requestAnimationFrame(() => {
+        if (pinned !== null || selectedRoute !== null) select({});
+        updatePlan({ isSteady: true });
+      });
+    },
+    createRoute,
+  });
+
+  /** Load the order of the stops on all trips. Needs the stop IDs as well. */
+  function loadNetwork() {
+    loadingNetwork ??= Promise.all([
+      window.loadBusData("diagrams.js", "BUS_DIAGRAMS", version),
+      window.loadBusData("diagram-ids.js", "BUS_DIAGRAM_IDS", version),
+    ]).then(
+      ([{ diagrams }, { ids }]) => {
+        loadedTrips = { diagrams, ids };
+        updatePlan();
+      },
+      (error) => {
+        console.warn(error);
+        loadingNetwork = null; // Try again next time.
+      },
+    );
+  }
+
+  let loadedTrips = null;
+
+  /** Search again, with the latest arrival times. */
+  function findJourneys() {
+    const { from, to } = planned;
+    planned.journeys = [];
+    if (from === null || to === null) return "";
+    if (from === to) return "起點和終點是同一個站牌";
+    if (!live.isOn) return "請開啟 LIVE，才能依即時到站時間規劃";
+    loadNetwork();
+    if (network === null && loadedTrips !== null && places !== null) {
+      const positions = stops.map(({ position }) => position);
+      network = window.busPlanner.createNetwork({
+        positions,
+        places,
+        through: new Set(THROUGH_ROUTES.map((name) => routes.indexOf(name))),
+        ...loadedTrips,
+      });
+    }
+    if (network === null || live.state === "loading") {
+      return live.state === "error" ? "無法載入資料，稍後會再試" : "搜尋中⋯";
+    }
+    planned.time = Date.now();
+    const getSeconds = (id) => live.getArrival([id]);
+    const { mode, radius } = planned;
+    planned.journeys =
+      mode === "direct"
+        ? window.busPlanner.findDirect(network, from, to, radius, getSeconds)
+        : window.busPlanner.plan(network, from, to, getSeconds);
+    if (planned.journeys.length > 0) return "";
+    return mode === "direct"
+      ? "沒有一班車可以直達，可以試試更大的半徑"
+      : "找不到現在出發、轉乘兩次以內的路線";
+  }
+
+  /** With `isSteady`, the map does not move to the results. */
+  function updatePlan({ isSteady = false } = {}) {
+    if (planned.from === null && planned.to === null) return;
+    const hadJourneys = planned.journeys.length > 0;
+    const key = planned.journeys[planned.selected]?.key;
+    planned.status = findJourneys();
+    const index = planned.journeys.findIndex((journey) => journey.key === key);
+    planned.selected = Math.max(0, index); // The bus may have left.
+    showPlan();
+    if (!hadJourneys && !isSteady) showJourney();
+  }
+
+  function showPlan() {
+    renderPlan(planned);
+    planButton.hidden = planned.isOpen;
+    placePlanBox();
+    updateCircles();
+    if (selectedRoute === null && pinned === null) drawSelection();
+  }
+
+  /** Bring the selected connection into view. */
+  function showJourney() {
+    const journey = shownJourney();
+    if (journey === null) return;
+    const area = new maplibregl.LngLatBounds();
+    for (const { geometry } of journey.legs.map(toLegShape)) {
+      for (const position of geometry.coordinates.flat()) area.extend(position);
+    }
+    // Leave room for the box: beside it, or below it on phones.
+    const { offsetWidth: width, offsetHeight: height } = planBox;
+    const isWide = mapElement.clientWidth > 2 * width;
+    const left = isWide ? width + CORNER_GAP : 0;
+    const top = isWide
+      ? 0
+      : Math.min(height + CORNER_GAP, 0.65 * mapElement.clientHeight);
+    const camera = map.cameraForBounds(area, {
+      padding: {
+        top: top + ROUTE_PADDING,
+        bottom: ROUTE_PADDING,
+        left: left + ROUTE_PADDING,
+        right: ROUTE_PADDING,
+      },
+      maxZoom: 16,
+    });
+    if (camera) flyTo(camera);
+  }
+
+  function choosePlanEnd(end, stop) {
+    planned.isOpen = true;
+    planned[end] = stop;
+    planned.journeys = [];
+    if (!live.isOn) live.toggle(); // Needs the arrival times.
+    select({});
+    updatePlan();
+  }
+
+  /** Offer to use any place on the map as an end, or stop doing so. */
+  function setSpot(position) {
+    if (spot === null && position === null) return;
+    spot = null;
+    spotBox.hidden = position === null;
+    if (position !== null) {
+      const distances = stops.map((stop) =>
+        distanceBetween(stop.position, position),
+      );
+      const metres = Math.min(...distances);
+      const nearest = namePlace(distances.indexOf(metres));
+      spot = { position, name: `${nearest}附近` };
+      const heading = document.createElement("h2");
+      heading.textContent = "這個位置";
+      const note = document.createElement("p");
+      note.textContent = `最近的站牌：${nearest}（${Math.round(metres)} 公尺）`;
+      spotBox.replaceChildren(heading, note, createPlanButtons());
+      placeSpot();
+    }
+    updateMarks();
+  }
+
+  function placeSpot() {
+    if (spot === null) return;
+    const point = map.project(spot.position);
+    const { clientWidth, clientHeight } = mapElement;
+    spotBox.hidden =
+      point.x < 0 || point.x > clientWidth ||
+      point.y < 0 || point.y > clientHeight;
+    if (!spotBox.hidden) placeBox(spotBox, point);
+  }
+
+  spotBox.addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (button) choosePlanEnd(button.dataset.end, spot);
+  });
+
+  planBox.addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    setSpot(null);
+    const { action, index, value } = button.dataset;
+    if (action === "journey") {
+      planned.selected = Number(index);
+      if (selectedRoute !== null || pinned !== null) select({});
+      showPlan();
+      showJourney();
+      return;
+    }
+    planned.journeys = [];
+    if (action === "mode") {
+      planned.mode = value;
+      if (selectedRoute !== null || pinned !== null) select({});
+      updatePlan();
+      return;
+    }
+    if (action === "swap") {
+      [planned.from, planned.to] = [planned.to, planned.from];
+      showPlan(); // Also with a single end.
+      updatePlan();
+      return;
+    }
+    Object.assign(planned, {
+      isOpen: false,
+      from: null,
+      to: null,
+      status: "",
+      selected: 0,
+    });
+    draggedTo.delete(planBox);
+    showPlan();
+    updateMarks();
+  });
+
   /** Routes to draw for the current selection. */
   function selectedShapes() {
-    if (selectedRoute !== null) return [toShape(selectedRoute)];
-    if (pinned === null) return [];
+    if (selectedRoute !== null) return toShapes(selectedRoute);
+    if (pinned === null) return shownJourney()?.legs.map(toLegShape) ?? [];
     // A pole usually serves one direction; the other one uses the pole across
-    // the road and is left out.
+    // the road and is left out, unless the buses return another way.
     const served = stops[pinned].stations.flatMap((station) => station.served);
     // Uncategorised routes go first, below the coloured ones.
     const plainFirst = ({ route }) => (routeClass(route) ? 1 : 0);
+    // The pale ways after a terminus must not cover the others.
+    const isPale = ({ properties }) => (properties.opacity < 1 ? 1 : 0);
     return served
       .toSorted((a, b) => plainFirst(a) - plainFirst(b))
-      .map(toShape);
+      .flatMap(toShapes)
+      .sort((a, b) => isPale(b) - isPale(a));
   }
 
   const measure = document.createElement("canvas").getContext("2d");
@@ -1178,7 +1722,12 @@
     const source = map.getSource("labels");
     if (!source) return;
     const zoom = map.getZoom();
-    if (selectedRoute === null && zoom < LABEL_ZOOM) {
+    const journey = shownJourney();
+    const isPlain = selectedRoute === null && journey === null;
+    const hasNoLabels =
+      hiddenLayers.has("names") ||
+      (isPlain && (zoom < LABEL_ZOOM || hiddenLayers.has("stops")));
+    if (hasNoLabels) {
       if (placed.places.size > 0) source.setData(toCollection([]));
       placed = { zoom: null, area: null, places: new Map() };
       return;
@@ -1202,8 +1751,9 @@
       (x - left) * worldSize,
       (y - top) * worldSize,
     ];
-    const onRoute =
-      selectedRoute === null ? null : new Set(stopsOf(selectedRoute));
+    let onRoute = null;
+    if (selectedRoute !== null) onRoute = new Set(shownStops(selectedRoute));
+    else if (journey !== null) onRoute = new Set(endsOfLegs(journey));
     const radius = dotRadius(zoom);
     const candidates = [];
     const dots = [];
@@ -1220,11 +1770,14 @@
       const important = onRoute === null || onRoute.has(label.id);
       const extra = onRoute !== null && important ? ROUTE_DOT_EXTRA : 0;
       const full = radius + extra + 1.5; // With the white outline.
-      dots.push({ x, y, radius: full, important });
+      if (important || !hiddenLayers.has("stops")) {
+        dots.push({ x, y, radius: full, important });
+      }
       // The box of the pinned stop already shows its name.
       if (important && label.id !== pinned) {
         const { id } = label;
-        const times = onRoute === null ? [] : labelTimes(selectedRoute, id);
+        const times =
+          selectedRoute === null ? [] : labelTimes(selectedRoute, id);
         timesOf.set(id, times);
         const size = labelSize(label, times);
         candidates.push({ id, x, y, ...size, gap: full + 3 });
@@ -1301,7 +1854,12 @@
         }),
       ),
     );
-    const marked = selectedRoute === null ? [] : stopsOf(selectedRoute);
+    const marked =
+      selectedRoute === null
+        ? (shownJourney()?.legs.flatMap((leg) => leg.stops) ?? []).filter(
+            (place) => typeof place === "number",
+          )
+        : shownStops(selectedRoute);
     map.getSource("route-stops")?.setData(toCollection(marked.map(toPoint)));
     updateLabels(true);
     updateHighlight();
@@ -1328,6 +1886,7 @@
 
   /** Replace the selection: a stop, a route, or a route at a stop. */
   function select({ stop = null, route = null }) {
+    setSpot(null);
     selectedRoute = route === null ? null : { ...route, variant: null };
     if (stop !== pinned) {
       pinned = stop;
@@ -1359,12 +1918,15 @@
   /** Give every stop the IDs by which the source of the arrivals knows it. */
   function assignStopIds(ids) {
     let next = 0;
-    for (const { stations } of stops) {
+    places = new Map();
+    for (const [stop, { stations }] of stops.entries()) {
       for (const entry of stations.flatMap(({ served }) => served)) {
-        entry.ids = DIRECTION_BITS.map((bit) => {
+        entry.ids = DIRECTION_BITS.map((bit, direction) => {
           if (!(entry.directions & bit)) return [];
           next += 1;
-          return [ids[next - 1]].flat();
+          const own = [ids[next - 1]].flat();
+          for (const id of own) places.set(id, { stop, direction });
+          return own;
         });
       }
     }
@@ -1393,6 +1955,7 @@
       renderRouteBox();
       updateLabels(true);
     }
+    updatePlan();
   }
 
   const live = window.createLive({
@@ -1412,10 +1975,11 @@
 
   function routeBounds(route) {
     const area = new maplibregl.LngLatBounds();
-    for (const line of toShape(route).geometry.coordinates) {
-      for (const position of line) area.extend(position);
-    }
-    for (const index of stopsOf(route)) area.extend(stops[index].position);
+    const lines = toShapes(route).flatMap(
+      ({ geometry }) => geometry.coordinates,
+    );
+    for (const position of lines.flat()) area.extend(position);
+    for (const index of shownStops(route)) area.extend(stops[index].position);
     return area;
   }
 
@@ -1464,9 +2028,9 @@
   }
 
   /** Move the map if the suggested stop or route cannot be seen on it. */
-  function reveal({ stop, route }) {
+  function reveal({ stop, route }, coveredBy = suggestions) {
     const area = mapElement.getBoundingClientRect();
-    const cover = suggestions.getBoundingClientRect();
+    const cover = coveredBy.getBoundingClientRect();
     const isVisible = (position) => {
       const point = map.project(position);
       const x = area.left + point.x;
@@ -1542,22 +2106,28 @@
       if (!map.isMoving()) setHovered(findStop(point), point);
     });
   });
-  map.on("click", ({ point }) => {
+  map.on("click", ({ point, lngLat }) => {
     cancelAnimationFrame(frame);
+    // The first click on an empty place only closes what is open.
+    const isIdle = pinned === null && selectedRoute === null && spot === null;
     const index = findStop(point);
     // Marking the stop as hovered first keeps its hover box from reopening
     // under a resting cursor when the second click unpins it.
     setHovered(index, point);
     select({ stop: index === pinned ? null : index });
+    if (index === null && isIdle) setSpot(lngLat.toArray());
   });
   map.on("movestart", () => setHovered(null));
   map.on("move", placePinned);
+  map.on("move", placeSpot);
+  map.on("resize", placeSpot);
   map.on("resize", placePinned);
   map.on("move", scheduleLabels);
   map.on("moveend", () => updateLabels());
   map.on("resize", () => updateLabels());
   map.on("moveend", placeRouteBox);
   map.on("resize", placeRouteBox);
+  map.on("resize", placePlanBox);
 
   /** Let the user drag a box by any part of it, including its buttons. */
   function makeDraggable(box) {
@@ -1573,7 +2143,8 @@
           event.clientX - element.getBoundingClientRect().left >
             element.clientWidth,
       );
-      if (event.button !== 0 || onScrollbar) return;
+      const isControl = event.target.closest("input, .options") !== null;
+      if (event.button !== 0 || onScrollbar || isControl) return;
       document.querySelector(".front")?.classList.remove("front");
       box.classList.add("front");
       // Fingers scroll the arrivals; the rest of the box still moves it.
@@ -1621,12 +2192,17 @@
 
   makeDraggable(pinnedBox);
   makeDraggable(routeBox);
+  makeDraggable(planBox);
 
   pinnedBox.addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (!button) return;
     if (button.classList.contains("fold")) {
       toggleRoutes(button);
+      return;
+    }
+    if (button.dataset.end) {
+      choosePlanEnd(button.dataset.end, pinned);
       return;
     }
     const route = toRoute(button);
@@ -1647,22 +2223,73 @@
     setHovered(null);
   });
 
+  // Above the map, in the corner that the boxes take last.
+  map.addControl(
+    { onAdd: () => planButton, onRemove: () => planButton.remove() },
+    "top-right",
+  );
+  // In the corner that stays free next to the planner on phones.
+  map.addControl(
+    { onAdd: () => layerMenu, onRemove: () => layerMenu.remove() },
+    "bottom-left",
+  );
+  for (const input of layerMenu.querySelectorAll("input")) {
+    input.checked = !hiddenLayers.has(input.value);
+  }
+  layerMenu.addEventListener("change", ({ target }) => {
+    if (target.checked) hiddenLayers.delete(target.value);
+    else hiddenLayers.add(target.value);
+    try {
+      localStorage.setItem(HIDDEN_KEY, [...hiddenLayers].join());
+    } catch {
+      // It still applies until the page is closed.
+    }
+    updateStopLayer();
+    updateLabels(true);
+  });
+
+  planButton.addEventListener("click", () => {
+    planned.isOpen = true;
+    showPlan();
+    planFields.from.input.focus();
+  });
+
   let revealTimer = 0;
+  /** Point at a suggestion on the map, which `coveredBy` hides in part. */
+  function preview(option, coveredBy) {
+    clearTimeout(revealTimer);
+    if (option === null) {
+      setPreview();
+      return;
+    }
+    setPreview(option);
+    // Do not move the map while the mouse just passes over the list.
+    revealTimer = setTimeout(() => reveal(option, coveredBy), 150);
+  }
+
+  const placeOptions = createPlaceOptions(stops, distanceBetween, SAME_PLACE);
+  for (const [end, other] of [["from", "to"], ["to", "from"]]) {
+    window.createSearch({
+      input: planFields[end].input,
+      list: planFields[end].list,
+      options: placeOptions,
+      render: renderOption,
+      onPreview: (option) => preview(option, planBox),
+      onSelect({ stop }) {
+        choosePlanEnd(end, stop);
+        if (planned[other] !== null) return;
+        show({ stop });
+        planFields[other].input.focus();
+      },
+    });
+  }
+
   window.createSearch({
     input: document.querySelector("#search input"),
     list: suggestions,
     options: createOptions(stops, BOTH_DIRECTIONS),
     render: renderOption,
-    onPreview(option) {
-      clearTimeout(revealTimer);
-      if (option === null) {
-        setPreview();
-        return;
-      }
-      setPreview(option);
-      // Do not move the map while the mouse just passes over the list.
-      revealTimer = setTimeout(() => reveal(option), 150);
-    },
+    onPreview: (option) => preview(option, suggestions),
     onSelect({ stop, route }) {
       select({ stop, route });
       show({ stop, route });

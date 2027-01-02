@@ -238,25 +238,25 @@ h1 {
   list-style: none;
 }
 
-#options[hidden] {
+:is(#options, .options)[hidden] {
   display: none;
 }
 
-#options > li {
+:is(#options, .options) > li {
   padding: 8px 10px;
   border-radius: 6px;
   cursor: pointer;
 }
 
-#options > li[aria-selected="true"] {
+:is(#options, .options) > li[aria-selected="true"] {
   background: #dfe8f8;
 }
 
-#options > li:hover {
+:is(#options, .options) > li:hover {
   background: #ffe3e3;
 }
 
-#options strong {
+:is(#options, .options) strong {
   display: block;
   margin-bottom: 5px;
   font-size: 15px;
@@ -264,17 +264,18 @@ h1 {
 }
 
 /* One line of routes; those that do not fit wrap out of sight. */
-#options .routes {
+:is(#options, .options) .routes {
   height: 23px;
   overflow: hidden;
 }
 
-#options > li > .route {
+:is(#options, .options) > li > .route {
   display: inline-block;
   font-size: 15px;
 }
 
 #map {
+  isolation: isolate; /* Its controls stay below the boxes. */
   flex: 1;
   min-height: 0;
   background: #f8f4f0; /* Background colour of the OSM Bright style. */
@@ -666,7 +667,7 @@ h1 {
 .route {
   padding: 2px 7px;
   border-radius: 5px;
-  background: #c4c8ce;
+  background: #c7a4f0;
   color: var(--ink);
   font-size: 13px;
   font-weight: 500;
@@ -675,7 +676,7 @@ h1 {
 }
 
 /* Feeder routes use the colour of the metro line they are named after. */
-.route.red { background: #c8102e; color: #fff; }
+.route.red { background: #c24a56; color: #fff; }
 .route.blue { background: #0066b3; color: #fff; }
 .route.green { background: #00754a; color: #fff; }
 .route.brown { background: #8f5f1f; color: #fff; }
@@ -687,3 +688,370 @@ h1 {
 .route.local { background: #bfe8b0; }
 .route.commuter { background: #f9b8d0; }
 .route.new-bus { background: #b3def7; }
+
+/* Buttons in the box of a stop that start a connection there. */
+.plan-buttons {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.plan-buttons button,
+#planner .swap {
+  flex: 1;
+  padding: 5px 10px;
+  border: 1px solid #9db0d3;
+  border-radius: 6px;
+  background: #fff;
+  color: var(--brand);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.plan-buttons button:hover,
+#planner .swap:hover {
+  background: #dfe8f8;
+}
+
+.plan-buttons button:focus-visible,
+#planner button:focus-visible {
+  outline: 2.5px solid #ff7a00;
+}
+
+/* Connections between two stops. */
+#planner {
+  box-sizing: border-box;
+  width: min(348px, calc(100vw - 16px));
+  background: rgb(255 255 255 / 94%);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+#planner[hidden] {
+  display: none;
+}
+
+#planner h2 {
+  margin: 0 32px 8px 0;
+}
+
+#planner .close {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+#planner .ends {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+#planner .rows {
+  display: grid;
+  flex: 1;
+  gap: 6px;
+  min-width: 0;
+}
+
+#planner .end {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  color: #66718a;
+  white-space: nowrap;
+}
+
+#planner .end input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #9db0d3;
+  border-radius: 6px;
+  background: #fff;
+  color: var(--ink);
+  font: 16px var(--font); /* Smaller text makes iOS zoom in on focus. */
+  cursor: text;
+  user-select: text; /* Safari does not accept text otherwise. */
+}
+
+#planner .end input::placeholder {
+  color: #66718a;
+  font-size: 14px;
+  opacity: 1;
+}
+
+#planner .end input:focus-visible {
+  outline: 2.5px solid #ff7a00;
+}
+
+/* Part of the box, which would cut off a list that floats. */
+#planner .options {
+  max-height: min(300px, 38vh);
+  margin: 8px 0 0;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid #dfe4ee;
+  border-radius: 8px;
+  list-style: none;
+}
+
+#planner .hint,
+#planner .walk {
+  color: #66718a;
+}
+
+/* Opens upwards from the lower corner of the map. */
+#layers {
+  position: relative;
+  color: var(--brand);
+  font: 700 15px var(--font);
+}
+
+#layers summary,
+#layers > div {
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(23 35 59 / 25%), 0 4px 14px rgb(23 35 59 / 18%);
+}
+
+#layers summary {
+  padding: 0 14px;
+  line-height: 36px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+#layers summary::-webkit-details-marker {
+  display: none;
+}
+
+#layers summary:hover,
+#layers[open] summary {
+  background: #dfe8f8;
+}
+
+#layers summary:focus-visible {
+  outline: 3px solid #ff7a00;
+}
+
+#layers > div {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  padding: 6px;
+  white-space: nowrap;
+}
+
+#layers label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 14px 8px 8px;
+  border-radius: 6px;
+  color: var(--ink);
+  font-weight: 400;
+  cursor: pointer;
+}
+
+#layers label:hover {
+  background: #eef2f9;
+}
+
+#layers input {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--brand);
+}
+
+#plan-button {
+  height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(23 35 59 / 25%), 0 4px 14px rgb(23 35 59 / 18%);
+  color: var(--brand);
+  font: 700 15px var(--font);
+  cursor: pointer;
+}
+
+#plan-button[hidden] {
+  display: none;
+}
+
+#plan-button:hover {
+  background: #dfe8f8;
+}
+
+#plan-button:focus-visible {
+  outline: 3px solid #ff7a00;
+}
+
+#planner .swap {
+  flex: none;
+}
+
+#planner .status {
+  margin: 10px 0 0;
+  color: #7a4a00;
+}
+
+#planner ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+#planner .journeys {
+  max-height: min(460px, 50vh);
+  margin-top: 10px;
+  overflow-y: auto;
+}
+
+#planner .journey {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-top: 1px solid #dfe4ee;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+#planner .journey:hover {
+  background: #eef2f9;
+}
+
+#planner .journey[aria-pressed="true"] {
+  background: #dfe8f8;
+}
+
+#planner .journey strong,
+#planner .clock {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+#planner .rides {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+#planner .legs {
+  padding: 8px 8px 12px;
+  font-size: 13px;
+}
+
+#planner .legs > li + li {
+  margin-top: 8px;
+}
+
+#planner .legs .route {
+  display: inline-block;
+  margin-right: 6px;
+}
+
+#planner .variant {
+  color: #7a4a00;
+}
+
+@media (max-width: 600px) {
+  #planner .journeys {
+    max-height: 34vh;
+  }
+}
+
+#planner .through {
+  color: #66718a;
+}
+
+/* Which connections to look for. */
+#planner .choice {
+  margin-top: 10px;
+  display: flex;
+  gap: 4px;
+}
+
+#planner .ends + .choice {
+  margin-top: 10px;
+}
+
+#planner .choice button {
+  flex: 1;
+  padding: 4px 8px;
+  border: 1px solid #9db0d3;
+  border-radius: 6px;
+  background: #fff;
+  color: var(--brand);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+#planner .choice button[aria-pressed="true"] {
+  border-color: var(--brand);
+  background: var(--brand);
+  color: #fff;
+}
+
+#planner .radius-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-top: 8px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+#planner .radius-row[hidden] {
+  display: none;
+}
+
+#planner .radius-row input {
+  flex: 1;
+  min-width: 0;
+  height: 28px; /* Easy to hit with a finger. */
+  margin: 0;
+  accent-color: var(--brand);
+  cursor: pointer;
+}
+
+#planner .distance {
+  min-width: 118px; /* The slider keeps its length. */
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+#spot p {
+  margin: 0;
+  color: #66718a;
+  font-size: 13px;
+}
+
+#planner .count {
+  margin: 10px 0 0;
+  font-weight: 700;
+}

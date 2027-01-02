@@ -94,7 +94,7 @@ window.createSearch = ({
     list.append(
       ...matches.slice(start, start + CHUNK).map((option, offset) => {
         const item = document.createElement("li");
-        item.id = `option-${start + offset}`;
+        item.id = `${list.id}-${start + offset}`;
         item.role = "option";
         item.ariaSelected = "false";
         item.append(render(option));
