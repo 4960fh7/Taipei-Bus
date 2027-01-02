@@ -125,6 +125,9 @@
     const tables = SOURCES.map(() => ({ arrivals: new Map(), time: 0 }));
     const fleets = SOURCES.map(() => ({ buses: [], time: 0 }));
     let places = new Map(); // See indexVariants.
+    // Variant ID -> route, for the variants that are shown as another route
+    // than the one that they belong to in the source.
+    let owners = new Map();
     let state = "off"; // Or "loading", "on", "error".
     let stopIds = null; // Promise.
     let timer = 0;
@@ -134,8 +137,11 @@
 
     function loadIdsOnce() {
       stopIds ??= window.loadBusData("stop-ids.js", "BUS_STOP_IDS", version).then(
-        ({ ids, variants }) => {
+        ({ ids, variants, owners: others }) => {
           places = indexVariants(variants);
+          owners = new Map(
+            Object.entries(others).map(([id, route]) => [Number(id), route]),
+          );
           onStopIds(ids);
         },
         (error) => {
@@ -255,6 +261,18 @@
           }
         }
         return found;
+      },
+      /**
+       * Whether the next bus at any of these stop IDs does not belong to the
+       * given route but to another one that uses the same IDs. If nobody knows,
+       * it is taken to belong to the route that it has in the source.
+       */
+      isOther(route, ids) {
+        const arrival = this.getArrival(ids);
+        if (owners.size === 0 || arrival === null || arrival < 0) return false;
+        const owner = owners.get(this.getVariant(ids)?.id);
+        if (owner !== undefined) return owner !== route;
+        return [...owners.values()].includes(route);
       },
     };
   }

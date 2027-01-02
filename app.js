@@ -542,7 +542,11 @@
           time,
           variant,
           note: entry.notes[direction],
-          getIds: () => entry.ids[direction],
+          // None if only a bus of another route with the same IDs is coming.
+          getIds: () => {
+            const ids = entry.ids[direction];
+            return live.isOther(route, ids) ? [] : ids;
+          },
         });
         const item = document.createElement("li");
         item.append(button, details, time);
@@ -757,7 +761,8 @@
           .flatMap((entry) => entry.ids[direction]);
         const seconds = live.getArrival(ids);
         const next = own === null ? null : live.getVariant(ids);
-        const isOther = next !== null && !own.has(next.id);
+        const isOther =
+          live.isOther(route, ids) || (next !== null && !own.has(next.id));
         return { stop, bit, seconds, isOther, ...describeArrival(seconds) };
       });
       // Buses of other variants say nothing about the selected one.

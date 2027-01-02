@@ -12,8 +12,9 @@ which stops the variants of a route have, as the buses only name their variant.
 Fares and timetables are summed up in ``data/info.js``, see ``route_info.py``.
 The page with the line diagrams reads ``data/diagrams.js``, and the stop IDs in
 ``data/diagram-ids.js`` for the arrival times, see ``diagrams.py``. Its ends
-and fare sections are found in ``marks.py``. The names of the roads come from
-OpenStreetMap, see ``road_names.py`` and ``expressways.py``.
+and fare sections are found in ``marks.py``. What is wrong or unclear in the
+source is put right by the tables in ``corrections.py``. The names of the roads
+come from OpenStreetMap, see ``road_names.py`` and ``expressways.py``.
 
 Let S be the number of stops, P the number of path details and R the number
 of routes. Merging the stops takes O(S log S + P + R log R) time and
@@ -30,11 +31,51 @@ import math
 import re
 import urllib.request
 from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from corrections import (
+    CIRCLES,
+    DIVIDED_WAYS,
+    EXTRA_VARIANTS,
+    FLIPPED_ROUTES,
+    GIVEN_ROADS,
+    JOINED_WAYS,
+    JOINT_ROADS,
+    LATE_STOPS,
+    LOOPS,
+    LOOSE_ENDS,
+    MARKED_STOPS,
+    MARKED_TERMINI,
+    MEETING_POINTS,
+    MERGED_VARIANTS,
+    MERGED_WAYS,
+    NOT_PASSED,
+    OPEN_ENDS,
+    OPPOSED_WAYS,
+    ORDINARY_ROADS,
+    OWN_ROUTES,
+    RIGHT_ORDER,
+    SAME_ROAD_STOPS,
+    SEPARATE_ROADS,
+    SHARED_ENDS,
+    SHARED_STOPS,
+    SHORT_LOOPS,
+    SPLITS,
+    STOPS_ON_WAY_BACK,
+    STOPS_ON_WAY_THERE,
+    TIMETABLES,
+    TURNING_STOPS,
+    VARIANT_LABELS,
+    WHOLE_TRIPS,
+    WRONG_STOPS,
+    Extra,
+    find_entry,
+    is_listed,
+)
 from diagrams import (
     Diagram,
     Service,
@@ -42,6 +83,7 @@ from diagrams import (
     build_diagram,
     describe_diagram,
     group_services,
+    normalize,
 )
 from expressways import ExpresswayMap
 from marks import find_bridges, mark_services
@@ -68,151 +110,11 @@ TABLES = (
     "TimeTable",
     "SemiTimeTable",
 )
+BOTH = frozenset({0, 1})  # Directions of a route.
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
 # Records kept in the source for tracking purposes where no bus stops.
 NOT_SERVED = re.compile("虛擬站|裁撤|取消停靠")
-
-# Stops that the source lists for a variant by mistake, by the name of the
-# variant. Its buses stop at none of them in either direction.
-WRONG_STOPS = {
-    # The detour via Dadao Rd. replaces this part of Fude St.
-    "33繞駛大道路": frozenset(
-        {
-            "捷運廣慈/奉天宮站(福德)",
-            "信義行政中心(松友新村)",
-            "松山商職(福德)",
-        }
-    ),
-}
-
-# Loops at the ends of some lines where the buses turn, but the source only
-# contains a terminus there: the stops on the loop, and the routes. The line
-# diagrams show all of these stops on the way there. Stops that are left out
-# here, e.g. because the buses pass them on both ways, stay on the way back.
-LOOPS = (
-    ({"捷運圓山站"}, {"42區", "247區"}),
-    (
-        {"松山機場"},
-        {"214直", "275", "707", "902區", "906", "913", "945"},
-    ),
-    (
-        {"捷運善導寺站", "成功中學(林森)", "立法院"},
-        {"39", "39夜", "232"},
-    ),
-    ({"景平路景德街口"}, {"688"}),
-    (
-        {"捷運劍潭站(中山)", "捷運劍潭站(北藝中心)"},
-        {"308", "556", "646", "864", "紅30"},
-    ),
-    ({"基湖路口", "捷運西湖站"}, {"950"}),
-    (
-        {"南港車站", "南港行政中心(南港車站)"},
-        {"589", "591", "629汐東捷運先導公車", "896", "藍21", "藍21副"},
-    ),
-    ({"連城中和路口", "捷運中和站", "一江新村"}, {"796"}),
-    ({"板橋花市"}, {"802", "802區", "842", "845", "885", "982區"}),
-    (
-        {"捷運石牌站(西安)", "捷運石牌站(東華)"},
-        {
-            "224",
-            "645",
-            "645副",
-            "902",
-            "小36",
-            "小8",
-            "小8區",
-            "紅12",
-            "紅19",
-        },
-    ),
-    ({"敬業三路一"}, {"72"}),
-    ({"師大分部"}, {"668", "675"}),
-    (
-        {"榮總一", "保一總隊", "榮總"},
-        {"606", "606通勤", "敦化幹線"},
-    ),
-    ({"榮總一"}, {"277"}),
-    ({"大同之家"}, {"小39"}),
-    (
-        {"民族承德路口", "捷運圓山站(圓山轉運站)", "庫倫街口"},
-        {"937", "937A", "937副"},
-    ),
-    ({"捷運市政府站"}, {"552", "藍27"}),
-    ({"聯合報"}, {"270區"}),
-    ({"小南門(和平院區)"}, {"206"}),
-    (
-        {"臺北車站(重慶)", "臺北郵局(撫臺街洋樓)"},
-        {"252", "667"},
-    ),
-    ({"松山車站"}, {"605副"}),
-    ({"市立大學附小"}, {"662"}),
-    ({"捷運北門站"}, {"756"}),
-    ({"美麗華", "美麗華(植福)"}, {"955"}),
-    ({"新民路底", "上北投"}, {"小22"}),
-    ({"捷運北投站(育仁)", "捷運北投站(北投)"}, {"市民小巴2"}),
-    ({"圓山新城一", "力行新村", "圓山新城二"}, {"棕13"}),
-    ({"成淵高中", "大同分局"}, {"紅31"}),
-    ({"北藝大藝科中心(游泳館)"}, {"紅35區"}),
-    ({"仁愛敦化路口"}, {"967副"}),
-    ({"臺北市懷愛館", "青峰活動中心"}, {"懷恩專車S33"}),
-    (
-        {"捷運府中站(府中路)"},
-        {"585", "920", "920A", "920副", "930", "930延"},
-    ),
-    ({"新北板橋公車站"}, {"847"}),
-    ({"捷運新北產業園區站", "五工福慧路口"}, {"899"}),
-    (
-        {
-            "行政院新莊聯合辦公大樓(中平路)",
-            "中平國中",
-            "新莊高中(新莊文藝中心)",
-            "新莊高中一",
-        },
-        {"813區"},
-    ),
-    ({"學成路一", "龍埔國小", "三峽二站", "姑娘廟"}, {"921"}),
-    (
-        {"學成路一", "龍埔國小", "三峽二站", "姑娘廟", "大義路口"},
-        {"922"},
-    ),
-    # Other services take the same way from there.
-    ({"學成路一", "龍埔國小", "三峽二站"}, {"705", "932"}),
-    ({"安居公教住宅", "安忠路56巷"}, {"安坑3線"}),
-    (
-        {"捷運媽祖田站(太陽城社區)", "頂埔國小"},
-        {"捷運頂溪站-捷運頂埔站"},
-    ),
-    ({"秀山國小", "秀山站"}, {"橘2"}),
-    ({"保元宮", "大眾廟"}, {"橘22"}),
-    (
-        {"中正路", "七張(北新路)", "北新國小", "寶橋中興路口"},
-        {"綠9北新國小"},
-    ),
-    ({"千歲路"}, {"藍40"}),
-    ({"華克山莊", "土地公廟"}, {"藍40"}),
-    ({"土城工業區", "大暖路口"}, {"藍46"}),
-    ({"第二接續井", "陽明山"}, {"小8區"}),
-    ({"忠義國小"}, {"221"}),
-    ({"大直美堤花園二"}, {"42", "42區"}),
-    ({"景美女中"}, {"棕2"}),
-    ({"臺大醫院", "開南中學", "成功中學(林森)"}, {"615"}),
-    ({"松山車站(松山)"}, {"232快"}),
-)
-
-# Circular lines that the source divides into two directions, or where the
-# buses take some road twice, and the stops where they start.
-CIRCLES = {
-    "108": "陽明山總站",
-    "懷恩專車S31": "捷運公館站",
-    "懷恩專車S32": "捷運六張犁站(基隆路)",
-    "懷恩專車S34": "捷運古亭站(和平)",
-    "貓空右線": "貓空纜車站",
-}
-
-# Ends of a line that the source only lists for the way there, although the way
-# back starts at the same stop.
-SHARED_ENDS = {"F126": "長庚醫院"}
 
 # Codes in the "genus" field of a route: general, Neihu and Nangang software
 # park commuter buses. New Taipei routes carry no category at all.
@@ -295,6 +197,107 @@ def remove_wrong_stops(tables: Tables) -> None:
         tables[container, "PathDetail"] = kept
     if unused:  # The source may have been corrected.
         print(f"Nothing to remove for {sorted(unused)}")
+
+
+def split_routes(tables: Tables) -> None:
+    """Turn the variants in ``OWN_ROUTES`` into routes of their own.
+
+    They share their stops with the route that they belong to in the source, so
+    they get copies. The IDs of these, and of the new routes, are the negative
+    ones of the originals. Takes time in proportion to the size of the tables.
+    """
+    unused = set(OWN_ROUTES)
+    for container in CONTAINERS:
+        own = {
+            route["pathAttributeId"]
+            for route in tables[container, "Route"]
+            if route["pathAttributeName"].strip() in OWN_ROUTES
+        }
+        if not own:
+            continue
+        routes: list[Record] = []
+        for route in tables[container, "Route"]:
+            variant = route["pathAttributeId"]
+            if variant in own:
+                name = route["pathAttributeName"].strip()
+                unused.discard(name)
+                # These times are those of the whole route.
+                unknown = {
+                    key: ""
+                    for key in route
+                    if key.endswith(("FirstBusTime", "LastBusTime"))
+                }
+                route = route | unknown | {"Id": -variant, "nameZh": name}
+            routes.append(route)
+        routes_by_stop: dict[int, int] = {}
+        details: list[Record] = []
+        for detail in tables[container, "PathDetail"]:
+            variant = detail["pathAttributeId"]
+            if variant in own:
+                routes_by_stop[detail["stopId"]] = -variant
+                detail = detail | {"stopId": -detail["stopId"]}
+            details.append(detail)
+        tables[container, "Route"] = routes
+        tables[container, "PathDetail"] = details
+        tables[container, "Stop"] = tables[container, "Stop"] + [
+            stop | {"Id": -stop["Id"], "routeId": routes_by_stop[stop["Id"]]}
+            for stop in tables[container, "Stop"]
+            if stop["Id"] in routes_by_stop
+        ]
+        tables[container, "BusShape"] = [
+            shape | {"RouteID": -shape["SubRouteID"], "SubRouteID": -1}
+            if shape["SubRouteID"] in own
+            else shape
+            for shape in tables[container, "BusShape"]
+        ]
+    if unused:  # The source may have changed.
+        print(f"No variants called {sorted(unused)}")
+
+
+def merge_wrong_variants(tables: Tables) -> None:
+    """Give some variants the stops of other ones.
+
+    Those in ``MERGED_VARIANTS`` only keep their directions, and those in
+    ``MERGED_WAYS`` are changed in a single direction. Takes time in proportion
+    to the size of the tables.
+    """
+    merged = [(name, other, BOTH) for name, other in MERGED_VARIANTS.items()]
+    merged += [
+        (name, other, {way}) for (name, way), other in MERGED_WAYS.items()
+    ]
+    unused = {name for name, *_ in merged}
+    for container in CONTAINERS:
+        ids = {
+            route["pathAttributeName"].strip(): route["pathAttributeId"]
+            for route in tables[container, "Route"]
+        }
+        directions = {
+            stop["Id"]: int(stop["goBack"])
+            for stop in tables[container, "Stop"]
+        }
+        by_variant: dict[int, list[Record]] = defaultdict(list)
+        for detail in tables[container, "PathDetail"]:
+            by_variant[detail["pathAttributeId"]].append(detail)
+        for name, other, ways in merged:
+            if name not in ids or other not in ids:
+                continue
+            unused.discard(name)
+            own = by_variant[ids[name]]
+            changed = ways & {directions.get(d["stopId"]) for d in own}
+            by_variant[ids[name]] = [
+                detail
+                for detail in own
+                if directions.get(detail["stopId"]) not in changed
+            ] + [
+                detail | {"pathAttributeId": ids[name]}
+                for detail in by_variant[ids[other]]
+                if directions.get(detail["stopId"]) in changed
+            ]
+        tables[container, "PathDetail"] = [
+            detail for details in by_variant.values() for detail in details
+        ]
+    if unused:  # The source may have been corrected.
+        print(f"Nothing to merge for {sorted(unused)}")
 
 
 def natural_key(name: str) -> tuple[bool, list[tuple[bool, int, str]]]:
@@ -551,6 +554,10 @@ def build_variants(tables: Tables) -> list[list[Any]]:
             labels = label_variants(
                 routes[route], direction, list(groups.values())
             )
+            labels = {
+                variant: VARIANT_LABELS.get(names[variant], label)
+                for variant, label in labels.items()
+            }
             texts = sorted(set(labels.values()))
             order = sorted(numbers, key=lambda i: (numbers[i], i))
             entries.append(
@@ -630,7 +637,11 @@ def build_variant_lists(
             by_direction: dict[int, dict[int, str]] = defaultdict(dict)
             for variant, ways in served.items():
                 for direction, ids in ways.items():
-                    label = labels.get((variant, first_ids.get(ids[0], -1)))
+                    label = labels.get(
+                        (variant, first_ids.get(ids[0], -1)),
+                        # Variants may be alone in their direction.
+                        VARIANT_LABELS.get(names[route_id][variant]),
+                    )
                     if label is not None:
                         by_direction[direction][variant] = label
             if route is None or not by_direction:
@@ -695,7 +706,16 @@ def build_route_info(
             route = index.get(name)
             if route is None:
                 continue
-            groups = [ids for _, ids, *_ in lists.get(route, [])]
+            labels = [label for label, *_ in lists.get(route, [])]
+            groups = [list(ids) for _, ids, *_ in lists.get(route, [])]
+            for number, record in by_variant.items():
+                # Some timetables belong to another variant.
+                owner = TIMETABLES.get(record["pathAttributeName"].strip())
+                if owner in labels:
+                    for ids in groups:
+                        if number in ids:
+                            ids.remove(number)
+                    groups[labels.index(owner)].append(number)
             result[route] = describe_route(
                 next(iter(by_variant.values())),
                 groups or [sorted(by_variant)],
@@ -711,6 +731,128 @@ def share_end(service: Service, name: str) -> None:
         end, (stops, _) = service.ways[there][0][-1], service.ways[back]
         if end.name == name != stops[0].name:
             stops.insert(0, end)
+
+
+def divide_service(
+    service: Service, extras: Sequence[Extra]
+) -> list[Service]:
+    """Return the variants in ``EXTRA_VARIANTS``, or the same service."""
+    return [
+        replace(
+            service,
+            label=extra.label,
+            ways={
+                direction: (
+                    [
+                        stop
+                        for stop in stops
+                        if (direction, stop.name) not in extra.skipped
+                    ],
+                    lines,
+                )
+                for direction, (stops, lines) in service.ways.items()
+            },
+            splits={},
+            straight=frozenset(
+                (direction, normalize(name))
+                for direction, name in extra.straight
+            ),
+        )
+        for extra in extras
+    ] or [service]
+
+
+def sort_stops(stops: list[Stop], names: tuple[str, ...]) -> None:
+    """Bring stops that follow each other into the order of ``names``."""
+    for i in range(len(stops) - len(names) + 1):
+        part = {stop.name: stop for stop in stops[i : i + len(names)]}
+        if part.keys() == set(names):
+            stops[i : i + len(names)] = [part[name] for name in names]
+
+
+def move_stops(
+    source: list[Stop], target: list[Stop], names: set[str]
+) -> None:
+    """Let one way start with the last stops of the other one.
+
+    To let it end with the first ones, give both in the opposite order.
+    """
+    first = target[0].name
+    while source[-1].name in names:
+        stop = source.pop()
+        # The same stop may end one way and start the other one.
+        if stop.name != first:
+            target.insert(0, stop)
+
+
+def move_to_way_there(service: Service, names: set[str]) -> None:
+    """Move stops at both ends of the way back to the way there."""
+    (there, _), (back, _) = service.ways[0], service.ways[1]
+    move_stops(back, there, names)
+    for stops in (there, back):
+        stops.reverse()
+    move_stops(back, there, names)
+    for stops in (there, back):
+        stops.reverse()
+
+
+def correct_service(service: Service, route: str) -> None:
+    """Apply the corrections for the line diagrams to a route or variant."""
+
+    def find(table: Mapping[str, Iterable[str]]) -> frozenset[str]:
+        entry = find_entry(table, route, service.label)
+        return frozenset(map(normalize, entry or ()))
+
+    for direction, (stops, _) in service.ways.items():
+        if (route, direction) in RIGHT_ORDER:
+            sort_stops(stops, RIGHT_ORDER[route, direction])
+    if len(service.ways) == 2:
+        if route in SHARED_ENDS:
+            share_end(service, SHARED_ENDS[route])
+        moved = find_entry(STOPS_ON_WAY_BACK, route, service.label)
+        if moved:
+            move_stops(service.ways[0][0], service.ways[1][0], moved)
+        moved = find_entry(STOPS_ON_WAY_THERE, route, service.label)
+        if moved:
+            move_to_way_there(service, moved)
+    service.is_joined = is_listed(JOINED_WAYS, route, service.label)
+    service.is_short = is_listed(SHORT_LOOPS, route, service.label)
+    service.is_flipped = route in FLIPPED_ROUTES
+    service.is_opposed = route in OPPOSED_WAYS
+    service.is_whole = is_listed(WHOLE_TRIPS, route, service.label)
+    service.is_divided = route in DIVIDED_WAYS
+    service.meeting = normalize(MEETING_POINTS.get(route, ""))
+    service.has_single_roads = route in SEPARATE_ROADS
+    service.joint_roads = frozenset(JOINT_ROADS.get(route, ()))
+    service.given_roads = {
+        (normalize(a), normalize(b)): roads
+        for (a, b), roads in GIVEN_ROADS.get(route, {}).items()
+    }
+    service.ordinary = frozenset(
+        (normalize(a), normalize(b)) for a, b in ORDINARY_ROADS.get(route, ())
+    )
+    service.open_ends = find(OPEN_ENDS)
+    service.loose_ends = find(LOOSE_ENDS)
+    service.turn = normalize(
+        find_entry(TURNING_STOPS, route, service.label) or ""
+    )
+    service.same_road = find(SAME_ROAD_STOPS)
+    service.late = find(LATE_STOPS)
+    service.shared = find(SHARED_STOPS)
+    service.not_passed = find(NOT_PASSED)
+    service.marked = find(MARKED_STOPS)
+    service.termini = find_entry(MARKED_TERMINI, route, service.label)
+    names = {stop.name for way, _ in service.ways.values() for stop in way}
+    for split in SPLITS:
+        directions = frozenset(
+            direction
+            for name, direction in split.ways
+            if name in (route, f"{route} {service.label}")
+        )
+        # The others must not pass these stops, either.
+        for name in split.names:
+            if directions or name in names:
+                service.splits[normalize(name)] = directions
 
 
 def collect_services(
@@ -769,15 +911,17 @@ def collect_services(
                     label,
                     number if route in lists else None,
                     {},
-                    loops[routes[route]],
+                    loops[routes[route]] | loops[f"{routes[route]} {label}"],
                     CIRCLES.get(routes[route], ""),
                 )
                 for direction, way in enumerate(ways):
                     # Some of these variants only have the end of a trip.
-                    stops = max(
-                        (variants[i].get(direction, []) for i in ids),
-                        key=len,
-                    )
+                    stops = [
+                        *max(
+                            (variants[i].get(direction, []) for i in ids),
+                            key=len,
+                        )
+                    ]
                     if way is None or len(stops) < 2:
                         continue
                     lines = way[0] or shapes[route][direction]
@@ -785,10 +929,12 @@ def collect_services(
                         stops,
                         [list(map(to_metres, decode(line))) for line in lines],
                     )
-                if routes[route] in SHARED_ENDS and len(service.ways) == 2:
-                    share_end(service, SHARED_ENDS[routes[route]])
-                if service.ways:
-                    services.append(service)
+                if not service.ways:
+                    continue
+                extras = EXTRA_VARIANTS.get(routes[route], ())
+                for part in divide_service(service, extras):
+                    correct_service(part, routes[route])
+                    services.append(part)
     return services
 
 
@@ -838,7 +984,9 @@ def build_diagrams(
     road_map = RoadMap(roads, METRES_PER_LON, METRES_PER_LAT)
     entries, stop_ids = [], []
     for (title, services), diagram in zip(groups, diagrams):
-        entry, ids = describe_diagram(title, services, diagram, road_map)
+        entry, ids = describe_diagram(
+            title, routes, services, diagram, road_map
+        )
         marks = mark_services(entry[1], services, diagram, termini, buffers)
         for service, own in zip(entry[4], marks):
             service += own
@@ -961,7 +1109,8 @@ def build_stops(
                         notes.setdefault(note, len(notes)),
                     ]
     stop_ids = [
-        ids[0] if len(ids) == 1 else sorted(ids)
+        # See ``split_routes`` for the absolute values.
+        abs(ids[0]) if len(ids) == 1 else sorted(map(abs, ids))
         for _, names in sorted(points.items())
         for _, station in sorted(names.items())
         for _, ids in sorted(
@@ -1019,12 +1168,22 @@ def main() -> None:
         tables = fetch_all()
         roads = waiting.result()
     remove_wrong_stops(tables)
+    merge_wrong_variants(tables)
+    # The buses and their stops have the IDs from before.
+    live_variants = build_variants(tables)
+    split_routes(tables)
     variants = build_variants(tables)
     data, stop_ids = build_stops(tables, variants)
     shapes, single_shapes = build_shapes(tables, data["routes"])
     lists = build_variant_lists(
         tables, data, stop_ids, variants, single_shapes
     )
+    owners = {
+        -route["Id"]: data["routes"].index(route["nameZh"])
+        for container in CONTAINERS
+        for route in tables[container, "Route"]
+        if route["Id"] < 0
+    }
     data["varied"] = sorted(lists)  # Indices of the routes with variants.
     info = build_route_info(tables, data["routes"], lists)
     buffers = [
@@ -1041,7 +1200,16 @@ def main() -> None:
     )
     # The page loads some files later and has to get the matching ones.
     content = json.dumps(
-        [data, stop_ids, variants, lists, info, diagrams, diagram_ids]
+        [
+            data,
+            stop_ids,
+            live_variants,
+            owners,
+            lists,
+            info,
+            diagrams,
+            diagram_ids,
+        ]
     )
     data["version"] = hashlib.sha256(content.encode()).hexdigest()[:12]
     missing = [
@@ -1061,7 +1229,9 @@ def main() -> None:
         {
             "version": data["version"],
             "ids": stop_ids,
-            "variants": variants,
+            "variants": live_variants,
+            # Variants that are routes of their own, see ``split_routes``.
+            "owners": owners,
         },
     )
     write_script(

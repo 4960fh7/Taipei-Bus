@@ -25,7 +25,10 @@
   /** Text on a button for a route or variant. */
   function describeService([route, label], services) {
     const isSingle = services.every(([other]) => other === route);
-    return isSingle ? label : `${routes[route]} ${label}`.trim();
+    // The ordinary variant of some routes is only called like the route.
+    return isSingle || label === routes[route]
+      ? label
+      : `${routes[route]} ${label}`.trim();
   }
 
   function describeEnds(route) {

@@ -40,8 +40,20 @@ from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import groupby
 from typing import Any
 
+from corrections import (
+    BACK,
+    BRANCH_LABELS,
+    MAIN_ROUTES,
+    ONLY_LABELS,
+    ROWS,
+    SEPARATE_ROUTES,
+    SHARED_DIAGRAMS,
+    SHORT_BRANCHES,
+    STRAIGHT_LINES,
+)
 from expressways import MOTORWAYS, ExpresswayMap
 from road_names import RoadMap
 from variants import Index, Line, Network, Position, divide
@@ -75,6 +87,7 @@ MIN_ON_ROAD = 20  # Points on an expressway that are worth a virtual stop.
 NUMBER = re.compile(r"(?:幸福巴士)?((?:[A-Z]|[紅藍綠棕橘黃小])?\d+)")
 BRACKETS = re.compile(r"\([^()]*\)$")
 DAYS = re.compile("(?<=.)[平假]日線$")
+APART = "*"  # No name contains this.
 
 
 @dataclass(frozen=True)
@@ -87,13 +100,21 @@ class Stop:
     road: str  # According to its address.
     # For virtual stops: the expressways there, from left to right.
     expressways: tuple[str, ...] = ()
+    # Whether it is kept apart from others of the same name, see ``Split`` in
+    # ``corrections.py``.
+    is_apart: bool = False
+
+    @property
+    def title(self) -> str:
+        """Its name without differences in spelling."""
+        if self.expressways:
+            return normalize("、".join(sorted(self.expressways)))
+        return normalize(self.name)
 
     @property
     def key(self) -> str:
         """What stops need to have in common to be drawn as one."""
-        if self.expressways:
-            return "、".join(sorted(self.expressways))
-        return normalize(self.name)
+        return self.title + APART * self.is_apart
 
 
 @dataclass
@@ -114,6 +135,44 @@ class Service:
     # Bridges that are worth a virtual stop.
     bridges: frozenset[str] = frozenset()
 
+    # Corrections, see ``corrections.py``. All names are normalized.
+    # Stops to keep apart: name -> directions.
+    splits: dict[str, frozenset[int]] = field(default_factory=dict)
+    # Direction and name of stops after which the way is a straight line.
+    straight: frozenset[tuple[int, str]] = frozenset()
+    is_joined: bool = False  # The way back leaves from the last stop.
+    open_ends: frozenset[str] = frozenset()  # Ends without a loop.
+    # Same, and without any other connection between both directions.
+    loose_ends: frozenset[str] = frozenset()
+    is_divided: bool = False  # Both directions do not share anything.
+    is_whole: bool = False  # Both directions are a single trip.
+    turn: str = ""  # Last stop of a circular line before it turns.
+    same_road: frozenset[str] = frozenset()  # Stops to put on one line.
+    late: frozenset[str] = frozenset()  # Stops at the end of their branch.
+    shared: frozenset[str] = frozenset()  # Stops of both directions.
+    not_passed: frozenset[str] = frozenset()  # Stops on another branch.
+    # Pairs of stops without an expressway in between.
+    ordinary: frozenset[tuple[str, str]] = frozenset()
+    # Expressways between pairs of stops, in the order of travel.
+    given_roads: dict[tuple[str, str], tuple[str, ...]] = field(
+        default_factory=dict
+    )
+    is_flipped: bool = False  # Read from right to left.
+    is_opposed: bool = False  # Both directions are read against each other.
+    is_short: bool = False  # Turns on a shorter loop than the others.
+    has_single_roads: bool = False  # One virtual stop for each expressway.
+    joint_roads: frozenset[str] = frozenset()  # Those that still share one.
+    meeting: str = ""  # Stop behind which all branches meet.
+    marked: frozenset[str] = frozenset()  # Further stops to mark as ends.
+    # Names of the termini to mark, or None for the official ones.
+    termini: tuple[str, str] | None = None
+
+    def is_apart(self, name: str, direction: int) -> bool:
+        """Tell whether stops of this name are kept apart from others."""
+        if self.is_divided:
+            return direction == BACK
+        return direction in self.splits.get(name, ())
+
 
 def family_of(route: str) -> str:
     """Return what the routes of one diagram have in common."""
@@ -132,6 +191,7 @@ def normalize(name: str) -> str:
 class Trip:
     """One direction of a service, or half of a circular one, left to right."""
 
+    plan: Service  # What the trip belongs to, and its number.
     service: int
     direction: int
     forward: bool  # Whether the buses run from left to right.
@@ -159,6 +219,14 @@ class Trip:
         for a, b in zip(self.points, self.points[1:]):
             self.arcs.append(self.arcs[-1] + math.dist(a, b))
         self.keys = [stop.key for stop in self.stops]
+        # Names of the stops that the trip has got its own ones of.
+        self._apart = {
+            stop.title for stop in self.stops if stop.is_apart
+        } | {
+            name
+            for name in self.plan.splits
+            if self.plan.is_apart(name, self.direction)
+        }
         # Points on ordinary roads, and on expressways.
         self._indices = Index(), Index()
         for i, point in enumerate(self.points):
@@ -168,6 +236,7 @@ class Trip:
         """Return the same trip, read from the other end."""
         last, final = len(self.points) - 1, len(self.stops) - 1
         return Trip(
+            self.plan,
             self.service,
             self.direction,
             not self.forward,
@@ -189,6 +258,7 @@ class Trip:
         """Return the part between two stops."""
         start, end = self.spots[first], self.spots[last]
         return Trip(
+            self.plan,
             self.service,
             self.direction,
             self.forward,
@@ -203,6 +273,7 @@ class Trip:
         """Return this trip with another one behind it."""
         start = len(self.points)
         return Trip(
+            self.plan,
             self.service,
             self.direction,
             self.forward,
@@ -278,11 +349,24 @@ class Trip:
                     if name in self.bridges
                     or (name and roads.count(name) >= MIN_ON_ROAD)
                 )
-                if names:
-                    spot = (start + end) // 2
-                    stops.append(Stop(0, "", self.points[spot], "", names))
+                places = [(names, (start + end) // 2)] if names else []
+                if self.plan.has_single_roads:
+                    # Each one is in the middle of its road.
+                    places = []
+                    joint = self.plan.joint_roads
+                    for _, group in groupby(
+                        names, lambda name: "" if name in joint else name
+                    ):
+                        same = tuple(group)
+                        own = [k for k, r in enumerate(roads) if r in same]
+                        places.append((same, start + own[len(own) // 2]))
+                for names, spot in places:
+                    stop = Stop(0, "", self.points[spot], "", names)
+                    is_apart = self.plan.is_apart(stop.title, self.direction)
+                    stops.append(replace(stop, is_apart=is_apart))
                     spots.append(spot)
         return Trip(
+            self.plan,
             self.service,
             self.direction,
             self.forward,
@@ -306,6 +390,14 @@ class Trip:
             and self.spots[stop - 1] <= i <= self.spots[stop + 1]
             for _, (_, i) in self._indices[1].near(position, NEARLY_SAME_ROAD)
         ) or math.dist(self.points[spot], position) <= SAME_STATION
+
+    def may_pass(self, title: str, is_apart: bool) -> bool:
+        """Tell whether a trip may pass a stop that it does not serve."""
+        if self.plan.is_divided:
+            return is_apart == (self.direction == BACK)
+        if title not in self.plan.splits:
+            return not is_apart
+        return is_apart == (title in self._apart)
 
     def heading(self, i: int) -> Position:
         """Return the direction of the line at a point as a unit vector."""
@@ -355,13 +447,12 @@ class Trip:
         ]
 
 
-def create_trip(
-    service: int, direction: int, stops: list[Stop], lines: list[Line]
-) -> Trip:
+def create_trip(plan: Service, service: int, direction: int) -> Trip:
     """Put the way of a bus together from the lines of a shape.
 
     Between stops that the lines do not connect, the way is a straight line.
     """
+    stops, lines = plan.ways[direction]
     network = Network()
     located = []
     for line in lines:
@@ -376,6 +467,7 @@ def create_trip(
             trace[spots[i] : spots[i + 1] + 1]
             for trace, spots in located
             if spots[i] is not None and spots[i + 1] is not None
+            and (direction, a.title) not in plan.straight
         ]
         part = min(parts, key=len, default=[])
         if not part:
@@ -385,7 +477,15 @@ def create_trip(
         ends.append(len(points) - 1)
     if not points:
         points = [stops[0].position]
-    return Trip(service, direction, True, stops, points, ends)
+    marked = []
+    for i, stop in enumerate(stops):
+        # On a circular line, the second visit is on the way back.
+        is_back = len(plan.ways) == 1 and any(
+            other.title == stop.title for other in stops[:i]
+        )
+        is_apart = plan.is_apart(stop.title, BACK if is_back else direction)
+        marked.append(replace(stop, is_apart=is_apart))
+    return Trip(plan, service, direction, True, marked, points, ends)
 
 
 def fold(trip: Trip, may_be_open: bool) -> list[Trip]:
@@ -400,6 +500,9 @@ def fold(trip: Trip, may_be_open: bool) -> list[Trip]:
     """
     stops, keys = trip.stops, trip.keys
     n = len(stops)
+    if trip.plan.turn in keys:
+        turn = keys.index(trip.plan.turn)
+        return [trip.cut(0, turn), trip.cut(turn + 1, n - 1).reverse()]
     start = stops[0].position
     if n < 4:
         return [trip]
@@ -439,6 +542,7 @@ class Node:
     """Stops that are drawn as one."""
 
     key: str
+    title: str  # Same, but without telling apart those of the same name.
     # Trip and stop.
     members: list[tuple[int, int]] = field(default_factory=list)
     # Where the trips stop on the road, and their headings there.
@@ -459,6 +563,8 @@ class Node:
         """Return the distances from the start at which a trip passes."""
         if self.expressways:
             return []  # Such trips have the same virtual stop.
+        if not trip.may_pass(self.title, self.key != self.title):
+            return []
         return trip.find_passes(
             self.places, reach, same_heading, self.is_on_motorway
         )
@@ -504,12 +610,16 @@ class Diagram:
                     (math.dist(position, place), -(x * dx + y * dy))
                     for place, (dx, dy) in node.places
                 )
-                if distance <= SAME_STATION or (
-                    node.expressways and self._share_road(node, trip, i)
+                is_shared = node.title in trip.plan.shared
+                if (
+                    distance <= SAME_STATION
+                    or is_shared
+                    or (node.expressways and self._share_road(node, trip, i))
                 ):
                     distance = min(distance, SAME_STATION)
                     score = STOP_SCORE if along < -0.3 else STRAY_STOP_SCORE
                     score -= distance / SAME_STATION
+                    score += STOP_SCORE * is_shared
                     arc = trip.arcs[trip.spots[i]]
                     events.append((rank, arc, i, score))
             for arc in node.find_passes(trip):
@@ -637,6 +747,7 @@ class Diagram:
         own = trip.stops[stop]
         node = Node(
             own.key,
+            own.title,
             places=[place],
             expressways=own.expressways,
             is_on_motorway=any(
@@ -659,7 +770,7 @@ class Diagram:
             passing.append((links, k, passed))
         # A new branch starts right after its origin. One without any origin
         # ends right before the place that it leads to.
-        if low == -1 and high < len(ranks):
+        if own.title in trip.plan.late or (low == -1 and high < len(ranks)):
             low = high - 1
         node.places.clear()  # Added by the caller.
         self.order.insert(low + 1, node)
@@ -718,16 +829,25 @@ class Diagram:
                     is_cut_at(trip, end) or find_loop_at(trip, end)
                     for trip in trips
                 ):
-                    self._join(there[0], back[0], end, ranks)
+                    plan = trips[0].plan
+                    self._join(there[0], back[0], end, ranks, plan)
 
     @staticmethod
     def _join(
-        one: list[Link], two: list[Link], end: int, ranks: dict[int, int]
+        one: list[Link],
+        two: list[Link],
+        end: int,
+        ranks: dict[int, int],
+        plan: Service,
     ) -> None:
         """Let the chain that ends earlier also reach the end of the other."""
         a, b = one[end].node, two[end].node
         if any(link.node is a for link in two) or any(
             link.node is b for link in one
+        ):
+            return
+        if plan.is_divided or not plan.loose_ends.isdisjoint(
+            (a.title, b.title)
         ):
             return
         distance = min(
@@ -826,12 +946,20 @@ class Diagram:
                 if not trip.is_rest:
                     groups[way(trip)].append(number)
             for numbers in groups.values():
-                if len(numbers) != 2:
+                # With a given turning point, one way may be in two parts.
+                is_split = self.trips[numbers[0]].plan.turn != ""
+                if len(numbers) != 2 and not (is_split and len(numbers) == 3):
                     continue
-                m, n = sorted(numbers, key=lambda i: not self.trips[i].forward)
-                is_pair = self.trips[m].forward and not self.trips[n].forward
-                if is_pair and (m, n) not in pairs:
-                    pairs.append((m, n))
+                for pair in zip(numbers, numbers[1:]):
+                    m, n = sorted(
+                        pair, key=lambda i: not self.trips[i].forward
+                    )
+                    if (
+                        self.trips[m].forward
+                        and not self.trips[n].forward
+                        and (m, n) not in pairs
+                    ):
+                        pairs.append((m, n))
         return pairs
 
     def _find_loop(self, m: int, n: int, end: int) -> bool | None:
@@ -844,6 +972,18 @@ class Diagram:
         if any(is_cut_at(self.trips[number], end) for number in (m, n)):
             return None  # The loop is complete already.
         one, two = self.chains[m], self.chains[n]
+        plan = self.trips[m].plan
+        if plan.is_divided or not plan.open_ends.isdisjoint(
+            (one[end].node.title, two[end].node.title)
+        ):
+            return None
+        if plan.is_joined and one[end].node is two[end].node:
+            return None
+        if plan.turn and plan.turn in (
+            one[end].node.title,
+            two[end].node.title,
+        ):
+            return True
         for number, chain in ((m, two), (n, one)):
             loop = find_loop_at(self.trips[number], end)
             if loop:
@@ -867,7 +1007,8 @@ class Diagram:
             is_line = any(link.node is one[near].node for link in two) and any(
                 link.node is two[near].node for link in one
             )
-            if is_line and not self._leaves(m, n, end):
+            is_loop = a.node.title in map(normalize, plan.loops)
+            if is_line and not is_loop and not self._leaves(m, n, end):
                 return None
             (two if is_served[0] else one).pop(end)
             return True
@@ -923,7 +1064,7 @@ class Diagram:
         """Connect the ends of some trips by a turning point."""
         ranks = self._rank()
         own = [ranks[id(tip)] for tip in tips]
-        turn = Node("", places=[], turns=1 if end == -1 else -1)
+        turn = Node("", "", places=[], turns=1 if end == -1 else -1)
         at = max(own) + 1 if end == -1 else min(own)
         for chain in chains:
             link = Link(turn, chain[end].arc, None)
@@ -975,6 +1116,84 @@ class Diagram:
             else:
                 return result
         return []
+
+    def join_roads(self) -> None:
+        """Let the trips pass stops that are given to be on the same road."""
+        ranks = self._rank()
+        for trip, chain in zip(self.trips, self.chains):
+            names = trip.plan.same_road
+            if names.isdisjoint(link.node.title for link in chain):
+                continue
+            for node in self.order:
+                if node.title not in names or any(
+                    link.node is node for link in chain
+                ):
+                    continue
+                at = bisect_left(
+                    chain, ranks[id(node)], key=lambda c: ranks[id(c.node)]
+                )
+                if 0 < at < len(chain):
+                    arc = (chain[at - 1].arc + chain[at].arc) / 2
+                    chain.insert(at, Link(node, arc, None))
+
+    def leave_branches(self) -> None:
+        """Take out the stops that are given to be on another branch.
+
+        Takes O(n) time for n links in all chains.
+        """
+        for trip, chain in zip(self.trips, self.chains):
+            names = trip.plan.not_passed
+            chain[:] = [
+                link
+                for link in chain
+                if link.stop is not None or link.node.title not in names
+            ]
+
+    def shorten_loops(self) -> None:
+        """Let some services turn before the end of the loop of the others.
+
+        Their way there then does not lead to the turning point, but to a
+        place without a name on the way back of the others. Only for loops at
+        the right end. Takes O(s n) time for s such services and n links.
+        """
+        for m, n in self._pair_ways():
+            there, back = self.chains[m], self.chains[n]
+            turn = back[-1].node
+            if not self.trips[m].plan.is_short or there[-1].node is not turn:
+                continue
+            joint = Node("", "", places=[], turns=turn.turns)
+            self.order.insert(self._rank()[id(turn)], joint)
+            origin = back[-2].node
+            for trip, chain in zip(self.trips, self.chains):
+                if chain[-1].node is not turn:
+                    continue
+                link = Link(joint, chain[-1].arc, None)
+                if trip.plan.is_short:
+                    chain[-1] = link
+                elif chain[-2].node is origin:
+                    chain.insert(-1, link)
+
+    def meet_behind(self, title: str) -> None:
+        """Let all trips meet in one place behind a stop.
+
+        The place does not have a name. Trips that end before or start behind
+        it stay the same. Takes O(n) time for n links in all chains.
+        """
+        ranks = self._rank()
+        at = next(
+            (i for i, node in enumerate(self.order) if node.title == title),
+            None,
+        )
+        if at is None:  # The source may have changed.
+            print(f"No place to meet behind {title}")
+            return
+        joint = Node("", "", places=[], turns=1)
+        for chain in self.chains:
+            k = bisect_left(chain, at + 1, key=lambda c: ranks[id(c.node)])
+            if 0 < k < len(chain):
+                arc = (chain[k - 1].arc + chain[k].arc) / 2
+                chain.insert(k, Link(joint, arc, None))
+        self.order.insert(at + 1, joint)
 
     def _find_motorway(self, node: Node) -> dict[str, float]:
         """Return the motorway beside a stop as the only option."""
@@ -1040,10 +1259,14 @@ def group_services(
     """Return title and services of all diagrams, in the order of the routes.
 
     Routes that only share their number but no roads, get their own diagrams.
+    The first route of a diagram is its main line.
     """
     families: dict[str, dict[int, list[Service]]] = defaultdict(dict)
     for service in services:
-        family = families[family_of(routes[service.route])]
+        route = routes[service.route]
+        is_separate = route in SEPARATE_ROUTES
+        name = SHARED_DIAGRAMS.get(route) or family_of(route)
+        family = families[route if is_separate else name]
         family.setdefault(service.route, []).append(service)
     result = []
     for title, members in families.items():
@@ -1065,11 +1288,9 @@ def group_services(
                     rest.append((others, indices))
             groups = [*rest, (keys, joined)]
         for _, indices in groups:
-            names = [routes[i] for i in sorted(indices)]
-            name = names[0] if len(names) == 1 else title
-            result.append(
-                (name, [s for i in sorted(indices) for s in members[i]])
-            )
+            indices.sort(key=lambda i: (routes[i] not in MAIN_ROUTES, i))
+            name = routes[indices[0]] if len(indices) == 1 else title
+            result.append((name, [s for i in indices for s in members[i]]))
     return sorted(result, key=lambda item: min(s.route for s in item[1]))
 
 
@@ -1123,6 +1344,7 @@ def complete_loop(
         roads = there.roads[nearest : last + 1][::-1] + back.roads
         offset = last + 1 - nearest
     rest = Trip(
+        back.plan,
         back.service,
         back.direction,
         back.forward,
@@ -1134,6 +1356,22 @@ def complete_loop(
         loop=back.loop,  # There may be another loop at the other end.
     )
     return replace(there, loop=loop), rest
+
+
+def start_at(trip: Trip, stop: Stop) -> Trip:
+    """Let a trip come from a stop that it does not serve.
+
+    Takes O(n) time for n points and stops.
+    """
+    way = divide([stop.position, trip.points[0]])
+    return replace(
+        trip,
+        stops=[stop, *trip.stops],
+        points=way + trip.points,
+        spots=[0, *(spot + len(way) for spot in trip.spots)],
+        silent={0} | {i + 1 for i in trip.silent},
+        roads=[""] * len(way) + trip.roads,
+    )
 
 
 def join_circle(ways: dict[int, Trip], start: str) -> dict[int, Trip]:
@@ -1237,11 +1475,18 @@ def create_trips(
     result = []
     for number, service in enumerate(services):
         trips = {}
-        for direction, (stops, lines) in service.ways.items():
-            trip = create_trip(number, direction, stops, lines)
-            for start, end in zip(trip.spots, trip.spots[1:]):
+        for direction in service.ways:
+            trip = create_trip(service, number, direction)
+            for i, (start, end) in enumerate(zip(trip.spots, trip.spots[1:])):
+                way = trip.stops[i].title, trip.stops[i + 1].title
                 roads = expressways.find(trip.points[start : end + 1])
-                if roads:
+                given = service.given_roads.get(way)
+                if given:
+                    count = end - start + 1
+                    roads = [
+                        given[k * len(given) // count] for k in range(count)
+                    ]
+                if roads and way not in service.ordinary:
                     trip.roads[start : end + 1] = roads
             for name in service.bridges:
                 for i in expressways.find_bridge(trip.points, name):
@@ -1276,21 +1521,34 @@ def build_diagram(
     )
     for number in ranking:
         ways = whole[number]
-        forward = True  # What to prefer for the next way.
+        # What to prefer for the next way.
+        forward = not services[number].is_flipped
         trips: list[Trip] = []
         rests: list[Trip] = []
         loops = services[number].loops
-        has_loop = False
+        has_turn = services[number].turn != "" and len(ways) == 2
+        has_loop = services[number].turn != ""
+        if services[number].is_divided:
+            has_loop = True
+        if services[number].is_whole and len(ways) == 2:
+            there, back = ways.values()
+            ways = {there.direction: there.extend(back)}
         if services[number].start:
             ways = join_circle(ways, services[number].start)
             has_loop = len(ways) == 1
+        if services[number].is_joined and len(ways) == 2:
+            there, back = ways.values()
+            ways[back.direction] = start_at(back, there.stops[-1])
         if loops and len(ways) == 2:
             for a, b in (list(ways), list(ways)[::-1]):
                 completed = complete_loop(ways[a], ways[b], loops)
                 if completed:
                     ways[a], ways[b] = completed
                     has_loop = True
-        if has_loop:
+        is_folded = not (
+            services[number].is_divided or services[number].is_whole
+        )
+        if has_loop or not is_folded:
             pass  # The ends are known already.
         elif len(ways) == 2 and all(
             len(fold(trip, may_be_open=False)) == 1 for trip in ways.values()
@@ -1310,11 +1568,15 @@ def build_diagram(
             if len(parts) == 2:
                 ways[direction] = parts[0]
                 rests.append(parts[1])
-        for trip in ways.values():
+        for index, trip in enumerate(ways.values()):
             # The way back is another trip, if there is one.
             parts = [
                 part.add_virtual_stops(motorway_stops)
-                for part in fold(trip, may_be_open=len(ways) == 1)
+                for part in (
+                    fold(trip, may_be_open=len(ways) == 1)
+                    if is_folded
+                    else [trip]
+                )
             ]
             options = [parts, [part.reverse() for part in parts]]
             if not forward:
@@ -1324,9 +1586,11 @@ def build_diagram(
                 sum(diagram.align(part)[0] for part in option)
                 for option in options
             ]
-            chosen = options[scores[1] > scores[0]]
+            is_given = index > 0 and services[number].is_opposed
+            chosen = options[scores[1] > scores[0] and not is_given]
             trips += chosen
-            forward = not chosen[0].forward
+            # Next to the way back is what comes after the turning point.
+            forward = not chosen[-has_turn].forward
             if not diagram.trips:  # The way back depends on the first one.
                 diagram.add(trips.pop(0))
         if (
@@ -1348,15 +1612,97 @@ def build_diagram(
             )
     diagram.join_ends()
     diagram.straighten()
+    diagram.join_roads()
+    diagram.leave_branches()
     for number, service in enumerate(services):
         if service.start:
             diagram.open_circle(number)
     diagram.close_loops()
+    diagram.shorten_loops()
+    for title in sorted({service.meeting for service in services} - {""}):
+        diagram.meet_behind(title)
     return diagram
+
+
+def find_straight_lines(
+    stops: Iterable[str],
+    names: Sequence[str],
+    trips: Sequence[Sequence[int]],
+) -> list[list[int]]:
+    """Return the lines in ``STRAIGHT_LINES`` as pairs of nodes.
+
+    One of both is a turning point. Takes O(n m) time for n nodes in all trips
+    and m given stops.
+    """
+    result: list[list[int]] = []
+    for name in stops:
+        for _, *codes in trips:
+            for one, two in zip(codes, codes[1:]):
+                for stop, turn in ((one, two), (two, one)):
+                    is_found = names[stop >> 1] == name and stop & 1
+                    line = [one >> 1, two >> 1]
+                    if is_found and not names[turn >> 1]:
+                        if line not in result:
+                            result.append(line)
+    return result
+
+
+def find_rows(
+    rows: Iterable[Sequence[str]],
+    names: Sequence[str],
+    trips: Sequence[Sequence[int]],
+) -> list[list[int]]:
+    """Return the nodes of the lines that are given in ``ROWS``.
+
+    Of several nodes with the same name, the first one is taken that is not
+    yet in the same line. The start or end of a line is -1, and the line
+    without stops that leaves node i is -2 - i. Takes O(n m) time for n nodes
+    in all trips and m given names.
+    """
+    following = {
+        (one >> 1, two >> 1)
+        for _, *codes in trips
+        for one, two in zip(codes, codes[1:])
+    }
+    directions: list[set[int]] = [set() for _ in names]
+    for forward, *codes in trips:
+        for code in codes:
+            if code & 1 or names[code >> 1].startswith("（"):
+                directions[code >> 1].add(forward)
+    arrows = {"→": {1}, "←": {0}}
+    result = []
+    for row in rows:
+        nodes = []
+        for text in row:
+            if text == "|":
+                nodes.append(-1)
+                continue
+            if text == "↩":
+                nodes.append(
+                    next(
+                        i
+                        for i, other in enumerate(names)
+                        if not other and (nodes[-1], i) in following
+                    )
+                )
+                continue
+            arrow = arrows.get(text[-1])
+            name = text[:-1] if arrow or text[-1] == "…" else text
+            node = next(
+                i
+                for i, other in enumerate(names)
+                if other == name
+                and arrow in (None, directions[i])
+                and i not in nodes
+            )
+            nodes.append(-2 - node if text[-1] == "…" else node)
+        result.append(nodes)
+    return result
 
 
 def describe_diagram(
     title: str,
+    routes: Sequence[str],
     services: Sequence[Service],
     diagram: Diagram,
     roads: RoadMap,
@@ -1371,6 +1717,13 @@ def describe_diagram(
     the order of reading: twice the index of the node, plus 1 if the buses stop
     there. The stop IDs are listed by service and trip, in the order of the
     nodes.
+
+    Some diagrams also have a list with corrections of the layout: the lines
+    from top to bottom, as lists of some nodes that follow each other there
+    (see ``find_rows``), the texts for branches, as [services, text], 1 if
+    there are no others for single variants, 1 if branches on the left are as
+    short as possible, and the lines to turning points that are to be straight
+    (see ``find_straight_lines``).
     """
     ranks = {id(node): i for i, node in enumerate(diagram.order)}
     names = []
@@ -1400,7 +1753,8 @@ def describe_diagram(
             )
             nodes.append(2 * ranks[id(link.node)] + stops)
             if stops:
-                own.append(trip.stops[link.stop].id)
+                # See ``split_routes`` in ``build_stops.py``.
+                own.append(abs(trip.stops[link.stop].id))
         entries[trip.service][3].append([int(trip.forward), *nodes])
         ids[trip.service].append(own)
     chosen = diagram.name_roads(roads)
@@ -1411,7 +1765,20 @@ def describe_diagram(
         or (-1 if node.expressways else texts.index(road))
         for node, road in zip(diagram.order, chosen)
     ]
-    return (
-        [title, names, texts, indices, entries],
-        [ids[i] for i in range(len(services))],
-    )
+    entry = [title, names, texts, indices, entries]
+    route = routes[services[0].route]
+    trips = [trip for service in entries for trip in service[3]]
+    try:
+        rows = find_rows(ROWS.get(route, ()), names, trips)
+    except StopIteration:  # The source may have changed.
+        print(f"Nothing known about some lines of {route}")
+        rows = []
+    labels = [
+        [[i for i, s in enumerate(services) if s.label in variants], text]
+        for variants, text in BRANCH_LABELS.get(route, {}).items()
+    ]
+    flags = [int(route in table) for table in (ONLY_LABELS, SHORT_BRANCHES)]
+    lines = find_straight_lines(STRAIGHT_LINES.get(route, ()), names, trips)
+    if rows or labels or any(flags) or lines:
+        entry.append([rows, labels, *flags, lines])
+    return entry, [ids[i] for i in range(len(services))]

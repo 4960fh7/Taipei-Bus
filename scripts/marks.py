@@ -23,6 +23,8 @@ GO, BACK = 0, 1  # Directions in the source.
 
 # Texts that do not follow the usual form.
 REWRITTEN = {
+    # The other stop is called like this on route 602.
+    "奇岩一站-福德廟(石牌)": "奇岩一站-五福宮(石牌路)",
     # These are the fares between some places, without any buffer.
     "淡水-內湖、大直 二段票;淡水-內湖科技園區 三段票": "",
     "捷運丹鳳站-捷運頭前庄站、西門國小(臺大醫院北護分院)-東吳大學城中校區"
@@ -393,8 +395,13 @@ def mark_services(
         )
     ends = []
     for service, own, place in zip(services, ways, places):
+        marked = {place[name] for name in service.marked if name in place}
         if service.start:
-            ends.append({place[normalize(service.start)]})
+            ends.append({place[normalize(service.start)]} | marked)
+            continue
+        if service.is_divided:
+            # The way back may pass the same stop again, so names do not help.
+            ends.append({way.nodes[i] for way in own for i in (0, -1)})
             continue
         # Stops that both directions have in common may have only one ID left.
         stops = {
@@ -407,8 +414,12 @@ def mark_services(
         }
         ends.append(
             find_ends(
-                stops, termini[service.route], len(own) > len(stops), keys
+                stops,
+                service.termini or termini[service.route],
+                len(own) > len(stops),
+                keys,
             )
+            | marked
         )
     zones: list[set[int]] = [set() for _ in services]
     by_route: dict[int, list[int]] = defaultdict(list)

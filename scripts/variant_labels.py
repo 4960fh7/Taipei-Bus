@@ -184,7 +184,11 @@ def list_variants(
         } or stops[number]
         directions |= set(served)
         # "主線" in one direction may still be special in the other one.
-        own = [labels[d][number] for d in sorted(served) if d in labels]
+        own = [
+            labels[d][number]
+            for d in sorted(served)
+            if number in labels.get(d, {})
+        ]
         special = [label for label in own if label != MAIN_LABEL]
         label = (special or [MAIN_LABEL])[0]
         if not own:  # Only trips in the direction without any variants.
@@ -227,5 +231,7 @@ def list_variants(
             elif variant.label != MAIN_LABEL:
                 rest = strip_route(name, route, list(names.values()))
                 variant.label = tidy(rest)
-    result.sort(key=lambda v: not v.label.startswith(MAIN_LABEL))
+    result.sort(
+        key=lambda v: v.label != route and not v.label.startswith(MAIN_LABEL)
+    )
     return result if len(result) > 1 else []

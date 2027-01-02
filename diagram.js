@@ -12,9 +12,21 @@
  * is -2 or -3, there is no stop at all, but both sides of a loop meet at the
  * right or left end of the line.
  *
+ * Some diagrams have corrections of the layout as another item, [rows, labels,
+ * isOnly, isShort, straight]. The rows are lines from top to bottom, each given
+ * by some stops that follow each other on it. -1 is the start or end of a line, and
+ * -2 - i the line without any stops that leaves stop i. The labels are
+ * [services, text]: what to write where only these services branch off. With
+ * isOnly, other branches only get a label if they belong to whole routes. With
+ * isShort, the branches on the left do not start at the edge but right before
+ * the place that they lead to. The straight lines are pairs of a stop and a
+ * turning point: they do not have a level of their own.
+ *
  * The first service is the main line. Its outbound way is the topmost line, or
  * the leftmost one on phones, unless other lines cross less if some of them are
- * on its other side. All lines that only other services use are dashed.
+ * on its other side. All lines that only other services use are dashed, and only
+ * these tell which services use them. Diagrams with many lines on top of each
+ * other become a little wider if that makes them less high.
  *
  * Positions have two coordinates: `along` the line and `across` it. Wide
  * screens show the line from left to right with vertical names below; phones
@@ -31,6 +43,7 @@
   const HALF_LINE = 9; // Same, for every line of longer names.
   const NAME_GAP = 13; // Between the line and a name.
   const MAX_NAME = 11; // Longer names are broken, in characters.
+  const MAX_ROAD_LINES = 3; // For the roads of a virtual stop.
   const TIMES_ACROSS = 27; // Room for the arrival times above a name.
   const TIMES_ASIDE = 96; // Same, beside a name on phones.
   const DOT = 6;
@@ -53,17 +66,35 @@
   const CROSSING = 1e6;
   const COVERED = 1e5; // For a crossing right at a stop.
   const ABOVE_MAIN = 1e3; // For every line above the main one.
+  // Diagrams with many levels become wider if that saves some of them.
+  const MANY_LEVELS = 3;
+  const MIN_SAVING = 10;
+  const MAX_WIDENING = 1.4;
+  const WIDTH_COST = 1 / 6; // Of a pixel along the line, in pixels across it.
+  const LEVEL_GAP = 6; // Between two lines on the same level.
+  const MAX_SHIFT = 150; // To prevent that two lines cross.
+  const MAX_REORDERED = 12; // Chains for which many orders are computed.
   const MAX_ORDERED = 20; // More lines than that keep the usual order.
   const DASH = 8;
   const DASH_GAP = 5;
+  const MAIN_LABEL = "主線";
   const MARK_TITLES = { end: "起迄點", buffer: "分段點或緩衝區" };
   const SVG = "http://www.w3.org/2000/svg";
 
-  /** Break long names, before the bracket if there is one. */
-  function wrapName(name) {
+  /**
+   * Break long names, before the bracket if there is one. With isNarrow, there
+   * are branches right next to the name, so many roads have to share lines.
+   */
+  function wrapName(name, isNarrow) {
     if (name.length <= MAX_NAME) return [name];
-    // The roads of a virtual stop stay whole.
-    if (name.startsWith("（")) return name.split(/(?<=、)/);
+    if (name.startsWith("（")) {
+      // The roads of a virtual stop stay whole.
+      const roads = name.split(/(?<=、)/);
+      const size = isNarrow ? Math.ceil(roads.length / MAX_ROAD_LINES) : 1;
+      return roads.flatMap((_, i) =>
+        i % size === 0 ? [roads.slice(i, i + size).join("")] : [],
+      );
+    }
     const bracket = name.search(/[(（]/);
     const at = bracket > 3 ? bracket : Math.ceil(name.length / 2);
     return [name.slice(0, at), name.slice(at)];
@@ -94,7 +125,10 @@
     return context.measureText(text).width;
   }
 
-  /** Name of a set of services, such as "212直、212夜". */
+  /**
+   * Name of a set of services, such as "212直、212夜". A route whose main line
+   * is among them is only called by its name.
+   */
   function describeServices(chosen, services, routes) {
     const byRoute = new Map();
     services.forEach(([route], i) => {
@@ -103,9 +137,14 @@
     const names = [...byRoute].flatMap(([route, indices]) => {
       const own = indices.filter((i) => chosen.has(i));
       if (own.length === 0) return [];
-      if (own.length === indices.length) return [routes[route]];
-      const prefix = byRoute.size > 1 ? `${routes[route]} ` : "";
-      return own.map((i) => prefix + services[i][1]);
+      const name = routes[route];
+      const hasMain = own.some((i) => services[i][1] === MAIN_LABEL);
+      if (own.length === indices.length || hasMain) return [name];
+      const prefix = byRoute.size > 1 ? `${name} ` : "";
+      return own.map((i) =>
+        // The ordinary variant of some routes is only called like the route.
+        services[i][1] === name ? name : prefix + services[i][1],
+      );
     });
     const all = names.join("、");
     const text =
@@ -149,12 +188,25 @@
    * Divide the stops into chains: first the outbound way of the main line, with
    * whatever continues it beyond its ends, then the busiest way through what
    * remains, and so on. Each takes O(n + e) time for n stops and e edges.
+   * Stops that follow each other in one of the given rows stay together.
    */
-  function findChains(weights, edges, mainTrips) {
+  function findChains(weights, edges, mainTrips, rows) {
     const count = weights.length;
     const chainOf = new Array(count).fill(-1);
     const incoming = weights.map(() => []);
-    for (const edge of edges) incoming[edge.to].push(edge.from);
+    const next = new Map();
+    const previous = new Map();
+    for (const row of rows) {
+      for (let i = 1; i < row.length; i += 1) {
+        next.set(row[i - 1], row[i]); // No stop is next to the end, -1.
+        previous.set(row[i], row[i - 1]);
+      }
+    }
+    for (const { from, to } of edges) {
+      const isAllowed = (next.get(from) ?? to) === to &&
+        (previous.get(to) ?? from) === from;
+      if (isAllowed) incoming[to].push(from);
+    }
     // A bonus that no other way can reach makes the first chain take the edges
     // of the outbound trip, and at its ends rather those of the inbound one.
     const bonus = new Map();
@@ -201,10 +253,56 @@
     return { chains, chainOf };
   }
 
+  /**
+   * Find the straight lines to turning points, as { edge, stop, turn, isFlat,
+   * shift }.
+   *
+   * They leave the level of the stop right at the turning point, or `shift`
+   * beside it if other services continue from there. If nothing else is on the
+   * level of a turning point, it moves to that of the other stop where the loop
+   * ends. The line from there is flat.
+   */
+  function findStraightLines(chains, chainOf, edges, turns, pairs) {
+    const lines = [];
+    const add = (edge, isFlat) => {
+      const [turn, stop] = turns[edge.from] !== 0
+        ? [edge.from, edge.to]
+        : [edge.to, edge.from];
+      const { nodes } = chains[chainOf[turn]];
+      const isLast = nodes.at(turns[turn] > 0 ? -1 : 0) === turn;
+      const shift = isLast ? 0 : -turns[turn] * TURN;
+      lines.push({ edge, stop, turn, isFlat, shift });
+      return lines.at(-1);
+    };
+    for (const [from, to] of pairs) {
+      const edge = edges.find((one) => one.from === from && one.to === to);
+      const { turn } = add(edge, false);
+      const level = chainOf[turn];
+      if (chains[level].nodes.length > 1) continue;
+      const { stop } = add(
+        edges.find((e) => e !== edge && (e.from === turn || e.to === turn)),
+        true,
+      );
+      chains.splice(level, 1);
+      chainOf[turn] = chainOf[stop];
+      chainOf.forEach((index, node) => {
+        if (index > level) chainOf[node] = index - 1;
+      });
+    }
+    return lines;
+  }
+
   /** Assign every edge to the chain on whose line it runs. */
-  function attachEdges(chains, chainOf, edges) {
+  function attachEdges(chains, chainOf, edges, straight) {
     const sides = { before: new Set(), after: new Set() };
     for (const edge of edges) {
+      const line = straight.find((one) => one.edge === edge);
+      if (line) {
+        if (!line.isFlat) {
+          sides[line.stop === edge.from ? "after" : "before"].add(line.stop);
+        }
+        continue;
+      }
       const { from, to } = edge;
       const a = chains[chainOf[from]];
       const b = chains[chainOf[to]];
@@ -236,19 +334,29 @@
 
   /**
    * Choose where to write which services take a branch: at its beginning, and
-   * wherever that changes. A tag is { edge or node, text, title, length }.
+   * wherever that changes. The solid line does not need any. A tag is { edge or node, text, title, length }.
    */
-  function createTags(chains, services, routes, isVertical) {
+  function createTags(
+    chains, services, routes, { labels, isOnly }, isVertical, straight,
+  ) {
     if (services.length < 2) return [];
     const tags = [];
+    const isWhole = (own) =>
+      services.every(([route], i) =>
+        services.every(
+          ([other], k) => other !== route || own.has(i) === own.has(k),
+        ),
+      );
     for (const chain of chains) {
       const { nodes, inner, entries, exits } = chain;
       let previous = null;
       const add = (own, place) => {
         const isNew = previous === null || !isSame(own, previous);
         previous = own;
-        if (!isNew || own.size === services.length) return;
-        const { text, title } = describeServices(own, services, routes);
+        if (!isNew || own.has(0)) return;
+        const given = labels.find(({ services: others }) => isSame(own, others));
+        if (!given && isOnly && !isWhole(own)) return;
+        const { text, title } = given ?? describeServices(own, services, routes);
         const short =
           text.length > MAX_TAG ? `${text.slice(0, MAX_TAG - 1)}…` : text;
         const width = horizontalLength(short, TAG_SIZE, 700) + 12;
@@ -256,7 +364,9 @@
         tags.push({ ...place, chain, text: short, title, width, length, own });
       };
       if (entries.length > 0) add(union(entries), { edges: entries });
-      else if (nodes.length > 0) {
+      else if (straight.some(({ turn }) => turn === nodes[0])) {
+        // The line does not start here, so the tag comes behind the corner.
+      } else if (nodes.length > 0) {
         const first = inner.length > 0 ? [inner[0]] : exits;
         if (first.length > 0) add(union(first), { node: nodes[0], edges: [] });
       }
@@ -309,10 +419,12 @@
    *
    * Every stop is as far to the left as possible. The stops of a branch that
    * is shorter than the others are then spread evenly. Loops at the left end
-   * are no longer than necessary.
+   * are no longer than necessary, and with isShort, neither are branches there.
+   * The gaps are other distances to keep, as { from, to, length }. Returns null
+   * if they contradict each other.
    */
   function placeAlong({
-    chains, edges, sides, halves, brackets, tags, turns,
+    chains, edges, sides, halves, brackets, tags, turns, isShort, straight, gaps,
   }) {
     const before = halves.map((half, i) =>
       sides.before.has(i) ? JUNCTION : half,
@@ -342,26 +454,40 @@
       if (node !== undefined) before[node] += length + TAG_GAP;
       for (const edge of tagged) extra.set(edge, length + 2 * TAG_GAP);
     }
+    for (const { edge, isFlat, shift } of straight) {
+      const length = CHANNEL + Math.abs(shift) + (isFlat ? CORNER : 0);
+      extra.set(edge, length - after[edge.from] - before[edge.to]);
+    }
     const distance = (edge) =>
       after[edge.from] + before[edge.to] + (extra.get(edge) ?? 0);
     const along = before.map((size) => MARGIN + size);
     // There has to be room for a tag between both sides of such a loop.
     const detached = findDetachedTurns(chains, turns);
-    const spans = new Map();
-    for (const { chain, stops: [outer, inner] } of detached) {
+    const spans = detached.map(({ chain, stops: [outer, inner] }) => {
       const tag = tags.find((other) => other.chain === chain);
-      const length = (tag?.length ?? 0) + 2 * (TAG_GAP + CORNER);
-      spans.set(Math.max(outer, inner), [Math.min(outer, inner), length]);
-    }
-    for (const edge of edges) {
-      if (spans.has(edge.to)) {
-        const [from, length] = spans.get(edge.to);
-        along[edge.to] = Math.max(along[edge.to], along[from] + length);
+      return {
+        from: Math.min(outer, inner),
+        to: Math.max(outer, inner),
+        length: (tag?.length ?? 0) + 2 * (TAG_GAP + CORNER),
+      };
+    });
+    const steps = edges
+      .map((edge) => ({
+        from: edge.from, to: edge.to, length: distance(edge),
+      }))
+      .concat(spans, gaps)
+      .sort((a, b) => a.to - b.to || a.from - b.from);
+    // The stops are in an order in which one round is enough, except for gaps
+    // that lead backwards. A longest path has each of them at most once.
+    const rounds = 1 + gaps.filter(({ from, to }) => from > to).length;
+    for (let round = 0, isStable = false; !isStable; round += 1) {
+      if (round > rounds) return null;
+      isStable = true;
+      for (const { from, to, length } of steps) {
+        if (along[from] + length <= along[to]) continue;
+        along[to] = along[from] + length;
+        isStable = false;
       }
-      along[edge.to] = Math.max(
-        along[edge.to],
-        along[edge.from] + distance(edge),
-      );
     }
 
     // Move the turning points on the left towards the rest, with the stops that
@@ -373,8 +499,10 @@
       outgoing[edge.from].push(edge);
     }
     const isLoose = [];
+    const main = new Set(chains[0].nodes);
     along.forEach((_, node) => {
-      isLoose[node] = turns[node] < 0
+      const isStart = incoming[node].length === 0 && !main.has(node);
+      isLoose[node] = turns[node] < 0 || (isShort && isStart)
         ? incoming[node].length === 0
         : incoming[node].length === 1 && outgoing[node].length === 1 &&
           isLoose[incoming[node][0].from];
@@ -458,8 +586,15 @@
   }
 
   /** The lines between the levels: where they are and which chains they join. */
-  function findConnectors(chains, chainOf, along) {
-    return chains.flatMap((chain, index) => [
+  function findConnectors(chains, chainOf, along, straight) {
+    const lines = straight
+      .filter(({ isFlat }) => !isFlat)
+      .map(({ stop, turn, shift }) => ({
+        node: stop,
+        at: along[turn] + shift,
+        ends: [chainOf[stop], chainOf[turn]],
+      }));
+    return lines.concat(chains.flatMap((chain, index) => [
       ...chain.entries.map(({ from, opens }) => ({
         node: from, at: along[from] + (opens ? 0 : CHANNEL),
         ends: [index, chainOf[from]],
@@ -468,7 +603,7 @@
         node: to, at: along[to] - (closes ? 0 : CHANNEL),
         ends: [index, chainOf[to]],
       })),
-    ]);
+    ]));
   }
 
   /**
@@ -485,11 +620,16 @@
    * connectors are short.
    *
    * @param {number[]} usual Order to keep if nothing is better.
+   * @param {number[][]} rows Lines that have to be in this order.
+   * @param {boolean} isFinal Whether to keep the usual order in any case.
+   * @returns {{ order: number[], cost: number }}
    */
-  function orderChains(chains, chainOf, along, usual) {
-    const connectors = findConnectors(chains, chainOf, along).filter(
-      ({ ends: [a, b] }) => a !== b,
-    );
+  function orderChains(
+    chains, chainOf, along, usual, rows, straight, isFinal,
+  ) {
+    const connectors = findConnectors(
+      chains, chainOf, along, straight,
+    ).filter(({ ends: [a, b] }) => a !== b);
     // For every chain, the ends of the connectors that would cross it.
     const crossing = chains.map(({ nodes, left, right }, index) =>
       connectors.flatMap(({ at, ends }) => {
@@ -510,8 +650,24 @@
     );
     const isCut = (above, [a, b]) => ((above >> a) ^ (above >> b)) & 1;
 
+    // For every chain, those that have to be above it.
+    const required = new Array(chains.length).fill(0);
+    const findRow = (row) => {
+      const node = row.find((code) => code !== -1);
+      if (node >= 0) return chainOf[node];
+      return chains.findIndex(
+        ({ nodes, entries }) =>
+          nodes.length === 0 && entries[0].from === -2 - node,
+      );
+    };
+    for (let i = 1; i < rows.length; i += 1) {
+      const [above, below] = rows.slice(i - 1, i + 1).map(findRow);
+      if (above !== below) required[below] |= 1 << above;
+    }
+
     /** Cost of putting a chain below a set of others. */
     function costOf(above, chain) {
+      if ((above & required[chain]) !== required[chain]) return Infinity;
       let cost = chain !== 0 && !(above & 1) ? ABOVE_MAIN : 0;
       for (const [a, b, weight] of crossing[chain]) {
         if (isCut(above, [a, b])) cost += weight;
@@ -536,7 +692,9 @@
       above |= 1 << chain;
       cost += costBelow(above);
     }
-    if (cost < CROSSING || chains.length > MAX_ORDERED) return usual;
+    if (isFinal || cost < CROSSING || chains.length > MAX_ORDERED) {
+      return { order: usual, cost };
+    }
 
     const best = new Float64Array(1 << chains.length).fill(Infinity);
     const last = new Uint8Array(best.length);
@@ -557,14 +715,17 @@
     for (above = best.length - 1; above > 0; above ^= 1 << order[0]) {
       order.unshift(last[above]);
     }
-    return order;
+    return { order, cost: best.at(-1) };
   }
 
   /**
    * Put the chains above and below the main line, as close as their names
-   * allow. Returns the size of the diagram in this direction.
+   * allow. Returns the size of the diagram in this direction, with the order of
+   * the chains and its cost. If there is an order already, it stays the same.
    */
-  function placeAcross({ chains, chainOf, along, halves, depths, tags }) {
+  function placeAcross({
+    chains, chainOf, along, halves, depths, tags, rows, straight, known,
+  }) {
     const tagged = new Map(
       tags.filter(({ node }) => node !== undefined).map((tag) => [tag.node, tag]),
     );
@@ -576,6 +737,11 @@
       const ends = exits.map(
         ({ to, closes }) => along[to] - (closes ? 0 : CHANNEL),
       );
+      for (const { stop, turn, shift } of straight) {
+        if (chains[chainOf[stop]] !== chain) continue;
+        starts.push(along[turn] + shift);
+        ends.push(along[turn] + shift);
+      }
       // The line itself, and with the names.
       const reach = [...starts, ...ends, ...nodes.map((node) => along[node])];
       chain.left = Math.min(...reach);
@@ -591,6 +757,9 @@
       chain.parents = new Set([
         ...entries.map(({ from }) => chains[chainOf[from]]),
         ...exits.map(({ to }) => chains[chainOf[to]]),
+        ...straight
+          .filter(({ turn }) => chains[chainOf[turn]] === chain)
+          .map(({ stop }) => chains[chainOf[stop]]),
       ]);
       chain.parents.delete(chain);
     }
@@ -607,9 +776,16 @@
       );
       usual.push(...waiting.splice(Math.max(0, next), 1));
     }
-    const order = orderChains(
-      chains, chainOf, along, usual.map((chain) => chains.indexOf(chain)),
-    ).map((index) => chains[index]);
+    const { order: indices, cost } = orderChains(
+      chains,
+      chainOf,
+      along,
+      known ?? usual.map((chain) => chains.indexOf(chain)),
+      rows,
+      straight,
+      known !== undefined,
+    );
+    const order = indices.map((index) => chains[index]);
 
     const depthIn = ({ nodes }, { start, end }) =>
       Math.max(
@@ -628,17 +804,18 @@
     const placed = [];
     const place = (chain, isAbove) => {
       chain.across = 0;
+      chain.support = null; // The one that it is right above or below.
       for (const other of placed) {
         if (other.end + 4 < chain.start || other.start - 4 > chain.end) {
           continue;
         }
-        chain.across = isAbove
-          ? Math.min(
-            chain.across, other.across - headOf(other) - depthIn(chain, other),
-          )
-          : Math.max(
-            chain.across, other.across + depthIn(other, chain) + headOf(chain),
-          );
+        const across = isAbove
+          ? other.across - headOf(other) - depthIn(chain, other)
+          : other.across + depthIn(other, chain) + headOf(chain);
+        if (isAbove ? across < chain.across : across > chain.across) {
+          chain.across = across;
+          chain.support = other;
+        }
       }
       placed.push(chain);
     };
@@ -650,9 +827,183 @@
     );
     for (const chain of chains) chain.across -= top;
     const whole = { start: -Infinity, end: Infinity };
-    return Math.max(
-      ...chains.map((chain) => chain.across + depthIn(chain, whole)),
+    const bottoms = chains.map(
+      (chain) => chain.across + depthIn(chain, whole),
     );
+    const depth = Math.max(...bottoms);
+    // The chains on top of each other that make the diagram that high.
+    const stacked = [];
+    for (let chain of [
+      chains.find((one) => one.across === headOf(one)),
+      chains[bottoms.indexOf(depth)],
+    ]) {
+      for (; chain?.support; chain = chain.support) {
+        stacked.push([chain, chain.support]);
+      }
+    }
+    return { depth, order: indices, cost, stacked };
+  }
+
+  /** The places that a chain reaches, each relative to a stop. */
+  function findReach(chain, { chains, chainOf, halves, tags, straight }) {
+    const { nodes, entries, exits } = chain;
+    const places = [
+      ...entries.map(({ from, opens }) => [from, opens ? 0 : CHANNEL]),
+      ...exits.map(({ to, closes }) => [to, closes ? 0 : -CHANNEL]),
+      ...straight
+        .filter(({ stop }) => chains[chainOf[stop]] === chain)
+        .map(({ turn, shift }) => [turn, shift]),
+    ].map(([node, at]) => ({ node, start: at, end: at }));
+    if (nodes.length > 0) {
+      const [first, last] = [nodes[0], nodes.at(-1)];
+      const tag = tags.find(({ node }) => node === first);
+      places.push(
+        { node: first, start: -halves[first] - (tag?.length ?? 0), end: 0 },
+        { node: last, start: 0, end: halves[last] },
+      );
+    }
+    return places;
+  }
+
+  /**
+   * Find the distances that are needed for the places of one line to be on the
+   * left of those of another one. Returns null if both have a stop in common
+   * that prevents that.
+   */
+  function separate(one, two) {
+    const gaps = [];
+    for (const { node: from, end } of one) {
+      for (const { node: to, start } of two) {
+        const length = end - start + LEVEL_GAP;
+        if (from === to && length > 0) return null;
+        if (from !== to) gaps.push({ from, to, length });
+      }
+    }
+    return gaps;
+  }
+
+  /**
+   * Find the distances that prevent crossings, one list for each of them: a
+   * connector moves past the end of a chain, or away from another connector.
+   * Only small changes are considered.
+   */
+  function findDetours(chains, along, place) {
+    const connectors = findConnectors(
+      chains, place.chainOf, along, place.straight,
+    ).map(({ node, at, ends }) => {
+      const shift = at - along[node];
+      return { at, ends, reach: [{ node, start: shift, end: shift }] };
+    });
+    const pairs = connectors.flatMap(({ at, ends, reach }, i) => [
+      ...chains
+        .filter(
+          ({ left, right }, index) =>
+            at > left + 1 && at < right - 1 && !ends.includes(index),
+        )
+        .map((chain) => [reach, findReach(chain, place)]),
+      ...connectors
+        .slice(i + 1)
+        .filter((other) => Math.abs(other.at - at) < LEVEL_GAP)
+        .map((other) => [reach, other.reach]),
+    ]);
+    return pairs
+      .flatMap(([one, two]) => [separate(one, two), separate(two, one)])
+      .filter(
+        (gaps) =>
+          gaps !== null &&
+          gaps.every(
+            ({ from, to, length }) =>
+              along[from] + length - along[to] < MAX_SHIFT,
+          ),
+      );
+  }
+
+  /**
+   * Arrange the chains so that there are fewer levels, even if the diagram
+   * becomes a little wider by that.
+   *
+   * The height is determined by a stack of chains on top of each other. Every
+   * step tries three kinds of changes: moving apart two neighbors in the stack
+   * so that they fit on the same level, putting one of them at another place in
+   * the order, and moving lines past each other that would cross, which allows
+   * other orders. This is a greedy search, so the result is not always the best
+   * one. With n chains, each of the O(n) steps makes O(n^2) attempts. No attempt
+   * may have more crossings or more chains above the main line.
+   *
+   * @param {(gaps: object[], known?: number[]) => object} arrange Places all
+   *   chains and returns { along, width, depth, order, cost, stacked }, or null
+   *   if that is not possible.
+   */
+  function saveLevels(chains, arrange, place) {
+    const attempt = (gaps, known) => {
+      const result = arrange(gaps, known);
+      if (result === null) return null;
+      const sum = chains.reduce((total, { across }) => total + across, 0);
+      return { ...result, gaps, sum };
+    };
+    const first = attempt([]);
+    const levels = new Set(chains.map(({ across }) => Math.round(across)));
+    if (levels.size < MANY_LEVELS) return first;
+    const rate = ({ depth, width }) => depth + WIDTH_COST * width;
+    const isBetter = (one, two) =>
+      rate(one) < rate(two) || (rate(one) === rate(two) && one.sum < two.sum);
+    const countFaults = ({ cost }) => Math.floor(cost / ABOVE_MAIN);
+    const isAllowed = (result) =>
+      countFaults(result) <= countFaults(first) &&
+      result.width <= MAX_WIDENING * first.width;
+
+    /** Find the arguments of the next attempts. */
+    function findChanges({ along, gaps, order, stacked }) {
+      const changes = [];
+      if (chains.length <= MAX_REORDERED) {
+        for (const more of findDetours(chains, along, place)) {
+          changes.push([gaps.concat(more)]);
+        }
+      }
+      for (const [a, b] of stacked) {
+        for (const pair of [[a, b], [b, a]]) {
+          const more = separate(
+            ...pair.map((chain) => findReach(chain, place)),
+          );
+          if (more !== null) changes.push([gaps.concat(more), order]);
+        }
+      }
+      for (const index of new Set(
+        stacked.flat().map((chain) => chains.indexOf(chain)),
+      )) {
+        const others = order.filter((other) => other !== index);
+        for (let at = 0; at <= others.length; at += 1) {
+          if (order[at] === index) continue;
+          changes.push(
+            [gaps, [...others.slice(0, at), index, ...others.slice(at)]],
+          );
+        }
+      }
+      return changes;
+    }
+
+    let best = first;
+    let last = first;
+    for (let step = 0; step < 2 * chains.length; step += 1) {
+      // The chains still have the positions of the last attempt.
+      if (step > 0) arrange(last.gaps, last.order);
+      let next = null;
+      for (const change of findChanges(last)) {
+        const result = attempt(...change);
+        if (result === null || !isAllowed(result)) continue;
+        if (next === null || isBetter(result, next)) next = result;
+      }
+      if (
+        next === null || next.depth > last.depth ||
+        (next.depth === last.depth && next.sum >= last.sum)
+      ) {
+        break;
+      }
+      last = next;
+      if (rate(last) < rate(best)) best = last;
+    }
+    if (first.depth - best.depth < MIN_SAVING) best = first;
+    return arrange(best.gaps, best.order);
   }
 
   /**
@@ -664,7 +1015,9 @@
    * @param {boolean} isLive Whether there are arrival times.
    */
   function layOut(entry, routes, isVertical, isLive) {
-    const [, names, roadNames, roadIndices, services] = entry;
+    const [, names, roadNames, roadIndices, services, layout] = entry;
+    const [rows, labels, isOnly, isShort, pairs] =
+      layout ?? [[], [], 0, 0, []];
     const turns = roadIndices.map(findTurn);
     const edges = collectEdges(services, turns);
     const weights = names.map(() => 0.1);
@@ -675,15 +1028,37 @@
         }
       }
     }
-    const { chains, chainOf } = findChains(weights, edges, services[0][3]);
-    const sides = attachEdges(chains, chainOf, edges);
-    const tags = createTags(chains, services, routes, isVertical);
+    const isBent = ({ from, to }) =>
+      pairs.some(([one, other]) => one === from && other === to);
+    const { chains, chainOf } = findChains(
+      weights,
+      edges.filter((edge) => !isBent(edge)), // They always change the level.
+      services[0][3],
+      rows,
+    );
+    const straight = findStraightLines(chains, chainOf, edges, turns, pairs);
+    const sides = attachEdges(chains, chainOf, edges, straight);
+    const tags = createTags(
+      chains,
+      services,
+      routes,
+      {
+        labels: labels.map(([own, text]) => ({
+          services: new Set(own), text, title: text,
+        })),
+        isOnly,
+      },
+      isVertical,
+      straight,
+    );
     const brackets = findBrackets(
       chains,
       roadIndices.map((i) => roadNames[i] ?? ""),
       turns,
     );
-    const lines = names.map(wrapName);
+    const lines = names.map((name, node) =>
+      wrapName(name, sides.before.has(node) || sides.after.has(node)),
+    );
     const halves = lines.map(({ length }) =>
       Math.max(HALF, length * HALF_LINE),
     );
@@ -696,18 +1071,28 @@
         : NAME_GAP + room +
         Math.max(...parts.map((part) => measure(part, NAME_SIZE))),
     );
-    const { along } = placeAlong({
-      chains, edges, sides, halves, brackets, tags, turns,
-    });
-    const depth = placeAcross({
-      chains, chainOf, along, halves, depths, tags,
-    });
-    const length =
-      Math.max(...along.map((at, i) => at + halves[i])) + MARGIN;
-    const size = [Math.ceil(length), Math.ceil(depth) + 6];
+    const place = { chains, chainOf, halves, tags, straight };
+    // Many attempts in a row only differ in the order of the chains.
+    let lastGaps = null;
+    let positions = null;
+    const arrange = (gaps, known) => {
+      if (gaps !== lastGaps) {
+        positions = placeAlong({
+          ...place, edges, sides, brackets, turns, isShort, gaps,
+        });
+        lastGaps = gaps;
+      }
+      if (positions === null) return null;
+      const { along } = positions;
+      const width = Math.max(...along.map((at, i) => at + halves[i])) + MARGIN;
+      const result = placeAcross({ ...place, along, depths, rows, known });
+      return { ...result, along, width };
+    };
+    const { along, width, depth } = saveLevels(chains, arrange, place);
+    const size = [Math.ceil(width), Math.ceil(depth) + 6];
     return {
       entry, isVertical, isLive, chains, chainOf, sides, brackets, tags, lines,
-      along, turns,
+      along, turns, straight,
       width: size[isVertical ? 1 : 0],
       height: size[isVertical ? 0 : 1],
     };
@@ -782,7 +1167,8 @@
    *   the arrival times as { element, forward, stop }.
    */
   function draw(layout, { color, selected, isMarked }) {
-    const { entry, isVertical, chains, chainOf, along, turns } = layout;
+    const { entry, isVertical, chains, chainOf, along, turns, straight } =
+      layout;
     const services = entry[4];
     const position = (a, b) => (isVertical ? [b, a] : [a, b]);
     const isShown = (own) => selected === null || own.has(selected);
@@ -919,6 +1305,18 @@
       }
     }
 
+    for (const { edge, stop, turn, isFlat, shift } of straight) {
+      const at = along[turn] + shift;
+      const end = [
+        shift === 0 ? at - turns[turn] * TURN : along[turn], across(turn),
+      ];
+      const corner = [[at, across(stop)], [at, across(turn)]];
+      drawLine(
+        [[along[stop], across(stop)], ...(isFlat ? [] : corner), end],
+        edge.services,
+      );
+    }
+
     function createArrow(at, level, forward) {
       const tip = forward ? 4 : -4;
       const points = [[at - tip, level - 5], [at + tip, level], [at - tip, level + 5]];
@@ -949,7 +1347,7 @@
       return element;
     }
 
-    const connectors = findConnectors(chains, chainOf, along).map(
+    const connectors = findConnectors(chains, chainOf, along, straight).map(
       ({ at, ends }) => ({
         at, levels: ends.map((index) => chains[index].across),
       }),
