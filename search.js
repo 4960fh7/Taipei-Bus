@@ -4,8 +4,9 @@
  * Search box with a suggestion list.
  *
  * `options` are { type, name, label, ... } objects in display order, routes
- * before stops. `render` turns one into a DOM node, `onPreview` receives the
- * option being pointed at (or null) and `onSelect` the chosen one.
+ * before roads and stops. Roads can also be found by their `aliases`. `render`
+ * turns one into a DOM node, `onPreview` receives the option being pointed at
+ * (or null) and `onSelect` the chosen one.
  */
 window.createSearch = ({
   input,
@@ -30,28 +31,30 @@ window.createSearch = ({
     option,
     name: normalize(option.name),
     label: normalize(option.label),
+    aliases: (option.aliases ?? []).map(normalize),
   }));
 
   /**
-   * Options containing the query: exact names first, then routes, then stops,
-   * with names starting with the query ahead of the others. O(n) for n
+   * Options containing the query: exact names first, then routes, roads and
+   * stops, with names starting with the query ahead of the others. O(n) for n
    * options, because they are already sorted.
    */
   function findPartial(query) {
     const exact = [];
-    const groups = { route: [[], []], stop: [[], []] };
+    const groups = { route: [[], []], road: [[], []], stop: [[], []] };
     for (const entry of entries) {
       // Look at the direction only when the query asks for one, or "東" would
       // match every eastbound stop.
       const text = query.includes("(往") ? entry.label : entry.name;
-      const position = text.indexOf(query);
-      if (position < 0) continue;
-      if (text === query) exact.push(entry.option);
-      else groups[entry.option.type][position === 0 ? 0 : 1].push(entry.option);
+      const found = [text, ...entry.aliases].filter((t) => t.includes(query));
+      if (found.length === 0) continue;
+      const isStart = found.some((t) => t.startsWith(query));
+      if (found.includes(query)) exact.push(entry.option);
+      else groups[entry.option.type][isStart ? 0 : 1].push(entry.option);
     }
     return {
       exact: exact.length > 0,
-      matches: [...exact, ...groups.route.flat(), ...groups.stop.flat()],
+      matches: [...exact, ...Object.values(groups).flat(2)],
     };
   }
 

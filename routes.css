@@ -25,7 +25,7 @@
   color: inherit;
 }
 
-/* Tells which stop has been searched for. */
+/* Tells which stop or road has been searched for. */
 #filter {
   position: sticky;
   top: 0;

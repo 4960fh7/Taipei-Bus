@@ -13,7 +13,7 @@
   const BOTH_DIRECTIONS = 3;
   const REACH = "1200px"; // Diagrams this close to the window are drawn.
   const FLASH = 2000; // Duration of the animation, in milliseconds.
-  const FOUND_MARGIN = 0.35; // Where a searched stop is put in its diagram.
+  const FOUND_MARGIN = 0.35; // Where a searched place is put in its diagram.
 
   const page = document.getElementById("diagrams");
   const list = document.getElementById("list");
@@ -21,7 +21,8 @@
   // The same devices for which the fonts are made.
   const phone = window.matchMedia(document.getElementById("phone-fonts").media);
 
-  let foundStop = null; // Name of the stop that has been searched for.
+  // Names in the diagrams of the stop or road that has been searched for.
+  let found = new Set();
   let stopIds = null; // Source IDs of the stops, only in live mode.
 
   /** Text on a button for a route or variant. */
@@ -138,7 +139,7 @@
       const { nodes, times } = draw(this.layout, {
         color: COLORS[routeClass(this.routes[0])],
         selected: this.selected,
-        isMarked: (name) => name === foundStop,
+        isMarked: (name) => found.has(name),
       });
       this.drawing.replaceChildren(...nodes);
       this.times = times.map((time) => ({ ...time, ids: this.findIds(time) }));
@@ -215,18 +216,23 @@
       }
     }
 
-    /** Scroll the diagram to the stop that has been searched for. */
+    /** Index of the first place that has been searched for, or -1. */
+    get foundNode() {
+      return this.entry[1].findIndex((name) => found.has(name));
+    }
+
+    /** Scroll the diagram to that place. */
     showFound() {
-      const node = this.entry[1].indexOf(foundStop);
+      const node = this.foundNode;
       if (node === -1) return;
       const { isVertical, along, chains, chainOf } = this.layout;
       const at = isVertical ? chains[chainOf[node]].across : along[node];
       this.scroller.scrollLeft = at - FOUND_MARGIN * this.scroller.clientWidth;
     }
 
-    /** Where the page has to be to show that stop, on phones. */
+    /** Where the page has to be to show that place, on phones. */
     get foundTop() {
-      const node = this.entry[1].indexOf(foundStop);
+      const node = this.foundNode;
       const top = this.element.offsetTop + this.scroller.offsetTop;
       return top + this.layout.along[node] - FOUND_MARGIN * page.clientHeight;
     }
@@ -348,16 +354,18 @@
   });
   list.append(...sections.map(({ element }) => element));
 
-  /** Only show the diagrams with a stop, or all of them again. */
+  /** Only show the diagrams with a stop or road, or all of them again. */
   function filterBy(option) {
-    foundStop = option?.name ?? null;
+    const isRoad = option?.type === "road";
+    if (isRoad) found = option.texts;
+    else found = new Set(option === null ? [] : [option.name]);
     const served = new Set(option?.served.map(({ route }) => route));
     let count = 0;
     for (const section of sections) {
       const isShown =
         option === null ||
         (section.routes.some((route) => served.has(route)) &&
-          section.entry[1].includes(foundStop));
+          section.foundNode !== -1);
       section.element.hidden = !isShown;
       if (isShown) count += 1;
       if (section.isDrawn) section.draw();
@@ -365,7 +373,8 @@
     filterBox.hidden = option === null;
     if (option === null) return;
     const text = document.createElement("span");
-    text.textContent = `停靠「${option.label}」的路線圖，共 ${count} 張`;
+    const verb = isRoad ? "行經" : "停靠";
+    text.textContent = `${verb}「${option.label}」的路線圖，共 ${count} 張`;
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = "顯示全部";
@@ -377,11 +386,13 @@
     filterBox.replaceChildren(text, button);
     const shown = sections.filter(({ element }) => !element.hidden);
     for (const section of shown) section.showFound();
-    page.scrollTop = phone.matches && count > 0 ? shown[0].foundTop : 0;
+    // All diagrams with a road are of interest, not a place in the first one.
+    const isPlace = phone.matches && !isRoad && count > 0;
+    page.scrollTop = isPlace ? shown[0].foundTop : 0;
   }
 
   function showRoute(route) {
-    if (foundStop !== null) filterBy(null);
+    if (found.size > 0) filterBy(null);
     const { element } = sections.find((section) =>
       section.routes.includes(route),
     );
@@ -399,10 +410,11 @@
       served: served.map((code) => ({ route: code >> 2 })),
     })),
   }));
+  const options = window.busPage.createOptions(stops, BOTH_DIRECTIONS);
   window.createSearch({
     input: document.querySelector("#search input"),
     list: document.getElementById("options"),
-    options: window.busPage.createOptions(stops, BOTH_DIRECTIONS),
+    options: [...options, ...window.listRoads(diagrams)],
     render: window.busPage.renderOption,
     onPreview() {},
     onSelect(option) {

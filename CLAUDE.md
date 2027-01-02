@@ -63,6 +63,7 @@ Classic scripts, not ES modules: each file is wrapped in a function or strict sc
 - `live.js` downloads arrival times in the browser, straight from the source, every 30 seconds. Arrivals do not say which bus is coming; the variant is guessed from the nearest bus on its way.
 - `planner.js` finds connections between two stops from the live arrival times alone (there is no timetable by stop); `plan-box.js` shows them. The order of the stops on a trip comes from `diagrams.js` and `diagram-ids.js`, which the map page loads only for this.
 - Ordinary routes are purple on the map but grey in the line diagrams, and the red feeder routes are paler on the map. The colours of the map are in `common.js` (`LINE_COLORS`) and `style.css`; `routes.js` (`COLORS`) and `routes.css` override them.
+- `roads.js` lists the expressways in the diagrams, which are virtual stops there, for the search of the diagram page.
 - `details.js` shows the fares and timetables of `info.js` in the diagrams; the map page has its own version in `app.js`.
 - `labels.js` places the stop labels itself instead of leaving it to MapLibre, since route lines count as obstacles.
 - The base map is OSM Bright from OpenFreeMap (no API key); `app.js` changes its layers after loading (Chinese names only, no bus stops, coloured road numbers).
