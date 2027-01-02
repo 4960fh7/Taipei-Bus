@@ -173,6 +173,15 @@
   grid-template-columns: fit-content(55%) 1fr;
 }
 
+/* Unlike on the map, ordinary routes are grey here. See COLORS in routes.js. */
+.route {
+  background: #c4c8ce;
+}
+
+.route.red {
+  background: #c8102e;
+}
+
 .diagram h2.several .route {
   justify-self: start;
 }

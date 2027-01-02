@@ -1485,12 +1485,11 @@
       return live.state === "error" ? "無法載入資料，稍後會再試" : "搜尋中⋯";
     }
     planned.time = Date.now();
-    const getSeconds = (id) => live.getArrival([id]);
     const { mode, radius } = planned;
     planned.journeys =
       mode === "direct"
-        ? window.busPlanner.findDirect(network, from, to, radius, getSeconds)
-        : window.busPlanner.plan(network, from, to, getSeconds);
+        ? window.busPlanner.findDirect(network, from, to, radius, live)
+        : window.busPlanner.plan(network, from, to, live);
     if (planned.journeys.length > 0) return "";
     return mode === "direct"
       ? "沒有一班車可以直達，可以試試更大的半徑"

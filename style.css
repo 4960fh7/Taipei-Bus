@@ -712,7 +712,7 @@ h1 {
 
 .plan-buttons button:hover,
 #planner .swap:hover {
-  background: #dfe8f8;
+  background-color: #dfe8f8;
 }
 
 .plan-buttons button:focus-visible,
@@ -905,6 +905,12 @@ h1 {
 
 #planner .swap {
   flex: none;
+  width: 36px;
+  height: 34px;
+  background-image: url("icons/swap.svg");
+  background-position: center;
+  background-size: 15px;
+  background-repeat: no-repeat;
 }
 
 #planner .status {

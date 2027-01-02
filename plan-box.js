@@ -210,7 +210,7 @@
     );
     const close = createButton("close", "×");
     close.ariaLabel = "關閉路線規劃";
-    const swap = createButton("swap", "⇅");
+    const swap = createButton("swap");
     swap.ariaLabel = "交換起點和終點";
     const rows = create("div", "rows", fields.from.row, fields.to.row);
     const modes = create("div", "");

@@ -8,6 +8,8 @@
     window.busPage;
   const { layOut, draw } = window.lineDiagram;
 
+  // Unlike on the map, ordinary routes are grey here. See also routes.css.
+  const COLORS = { ...LINE_COLORS, "": "#8b9099", red: "#c8102e" };
   const BOTH_DIRECTIONS = 3;
   const REACH = "1200px"; // Diagrams this close to the window are drawn.
   const FLASH = 2000; // Duration of the animation, in milliseconds.
@@ -134,7 +136,7 @@
     draw() {
       this.isDrawn = true;
       const { nodes, times } = draw(this.layout, {
-        color: LINE_COLORS[routeClass(this.routes[0])],
+        color: COLORS[routeClass(this.routes[0])],
         selected: this.selected,
         isMarked: (name) => name === foundStop,
       });

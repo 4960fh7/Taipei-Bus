@@ -161,6 +161,18 @@
       });
     });
 
+    // Few routes share stop IDs, so that the others need no further checks.
+    const routeOf = new Map(); // Stop ID -> route, or null for several.
+    for (const { route, ids: own } of trips) {
+      for (const id of own) {
+        const isShared = routeOf.has(id) && routeOf.get(id) !== route;
+        routeOf.set(id, isShared ? null : route);
+      }
+    }
+    for (const trip of trips) {
+      trip.isShared = trip.ids.some((id) => routeOf.get(id) === null);
+    }
+
     const serving = positions.map(() => []); // Stop -> [trip, position].
     trips.forEach(({ stops }, trip) => {
       stops.forEach((stop, i) => serving[stop].push([trip, i]));
@@ -187,12 +199,16 @@
    *
    * @param {(number|null)[]} seconds Arrival times, or status codes.
    * @param {number[]} runs Estimated running time to every stop.
+   * @param {(i: number) => boolean} isForeign Whether the next bus at a stop
+   *   belongs to another route, which has the same stop IDs. Such buses are
+   *   left out, but the others still pass the stops ahead of them.
    * @returns {{ times: number[], first: number, last: number }[]} `times` are
    *   infinite where the bus has already been or does not stop. They come from
    *   the source between `first` and `last`, and are estimated after that.
    */
-  function findBuses(seconds, runs) {
+  function findBuses(seconds, runs, isForeign) {
     const isTime = (value) => value !== null && value >= 0;
+    const foreign = seconds.map((value, i) => isTime(value) && isForeign(i));
     const buses = [];
     let i = 0;
     while (i < seconds.length) {
@@ -208,11 +224,12 @@
       for (i += 1; i < seconds.length; i += 1) {
         if (seconds[i] === NOT_STOPPING) continue;
         if (!isTime(seconds[i]) || seconds[i] < time - NOISE) break;
+        if (foreign[i] !== foreign[first]) break;
         time = Math.max(time, seconds[i]);
         times[i] = time;
         last = i;
       }
-      buses.push({ times, first, last });
+      if (!foreign[first]) buses.push({ times, first, last });
     }
     // What the next bus needs between two stops is the best estimate.
     const observed = runs.map((run, i) => {
@@ -228,6 +245,12 @@
       }
     }
     return buses;
+  }
+
+  /** Buses of a trip, see findBuses. `live` is described at `plan`. */
+  function busesOfTrip({ route, ids, runs, isShared }, seconds, live) {
+    const isForeign = (i) => isShared && live.isOther(route, [ids[i]]);
+    return findBuses(seconds, runs, isForeign);
   }
 
   /** Whether a route has already been taken on the way to a label. */
@@ -397,19 +420,20 @@
    * @param {object} network Result of createNetwork.
    * @param {number|{ position: [number, number] }} from Stop or other place.
    * @param {number|{ position: [number, number] }} to
-   * @param {(id: number) => number|null} getSeconds Live arrival by stop ID.
+   * @param {object} live Arrival times, see getArrival and isOther in live.js.
    * @returns {object[]} { key, arrival, cost, legs }. A leg is a walk with
    *   { stops, seconds }, or a bus with its route, stops and times. `isLive`
    *   tells whether its departure comes from the source, and `terminus` is the
    *   position of the stop after which the bus starts its way back, or null.
    */
-  function plan(network, from, to, getSeconds) {
+  function plan(network, from, to, live) {
     if (from === to) return [];
     const buses = new Map();
     const busesOf = (trip) => {
       if (!buses.has(trip)) {
-        const { ids, runs } = network.trips[trip];
-        buses.set(trip, findBuses(ids.map(getSeconds), runs));
+        const own = network.trips[trip];
+        const seconds = own.ids.map((id) => live.getArrival([id]));
+        buses.set(trip, busesOfTrip(own, seconds, live));
       }
       return buses.get(trip);
     };
@@ -478,14 +502,14 @@
    *   the middle of the first circle.
    * @param {number|{ position: [number, number] }} to
    * @param {number} radius Of both circles, in metres.
-   * @param {(id: number) => number|null} getSeconds Live arrival by stop ID.
+   * @param {object} live Arrival times, see getArrival and isOther in live.js.
    * @returns {object[]} One connection per route like those of `plan`, the
    *   fastest one first. `departures` lists its next buses as { time, isLive }.
    *   Routes without a bus come last: their times are null, and `status` is
    *   the status code of the source. `labels` names the variants if only some
    *   of them connect the circles.
    */
-  function findDirect(network, from, to, radius, getSeconds) {
+  function findDirect(network, from, to, radius, live) {
     const { trips, serving, near } = network;
     const walkTo = (stop) =>
       new Map(
@@ -530,8 +554,8 @@
       if (!labels.has(route)) labels.set(route, new Set());
       labels.get(route).add(label);
 
-      const seconds = ids.map(getSeconds);
-      const buses = findBuses(seconds, runs);
+      const seconds = ids.map((id) => live.getArrival([id]));
+      const buses = busesOfTrip(trip, seconds, live);
       const rides = buses
         .map((bus) => {
           const pair = choosePair(stops, (i, j) => {
